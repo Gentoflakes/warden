@@ -1,0 +1,111 @@
+"""Deterministic mock runner: try Warden end-to-end with zero API keys.
+
+It behaves like a tiny, obedient coding agent driven by directives embedded
+in the unit goal:
+
+    MOCK:write=<relpath>=<content>   write a file and commit it
+    MOCK:fail_verify_once            first attempt writes broken output, the
+                                     retry (with gate feedback) fixes it
+    MOCK:audit_fail_once             first audit returns AUDIT: FAIL, the
+                                     re-audit passes
+
+With no directives, an edit unit writes mock_output/<unit_id>.txt. Audit
+prompts always get a verdict. Used by `warden demo` and the test suite to
+exercise the full lifecycle: worktrees, scheduling, verify gates, audit
+gates, retries, events, dashboard.
+"""
+from __future__ import annotations
+
+import re
+import subprocess
+import time
+from pathlib import Path
+from typing import List, Optional
+
+from .base import AgentEvent, AgentResult, OnEvent, Runner
+
+_UNIT_RE = re.compile(r"=== YOUR UNIT: (\S+) ===")
+_AUDIT_UNIT_RE = re.compile(r"=== UNIT UNDER AUDIT: (\S+) ===")
+_WRITE_RE = re.compile(r"MOCK:write=([^=\s]+)=([^\n]*)")
+
+
+def _git(args: List[str], cwd: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-c", "user.name=warden-mock", "-c", "user.email=mock@warden.local", *args],
+        cwd=str(cwd), capture_output=True, text=True,
+    )
+
+
+class MockRunner(Runner):
+    name = "mock"
+    binary = ""
+
+    def available(self) -> bool:
+        return True
+
+    def list_models(self) -> List[str]:
+        return ["mock-fast", "mock-smart"]
+
+    def run(self, prompt: str, cwd: Path, model: str, on_event: OnEvent,
+            readonly: bool = False, timeout_s: int = 3600) -> AgentResult:
+        time.sleep(0.4)  # visible on the dashboard timeline
+        if _AUDIT_UNIT_RE.search(prompt):
+            return self._audit(prompt, cwd, on_event)
+        if readonly or "READ-ONLY EXPLORATION" in prompt:
+            on_event(AgentEvent(kind="tool", tool="read", arg="(mock exploration)"))
+            return AgentResult(ok=True, text="Mock exploration: inventory complete. No defects found.")
+        return self._edit(prompt, cwd, on_event)
+
+    # -- worker ---------------------------------------------------------------- #
+    def _edit(self, prompt: str, cwd: Path, on_event: OnEvent) -> AgentResult:
+        m = _UNIT_RE.search(prompt)
+        unit_id = m.group(1) if m else "unit"
+        writes = [(p, c) for p, c in _WRITE_RE.findall(prompt)]
+        if not writes:
+            writes = [(f"mock_output/{unit_id}.txt", f"mock work for {unit_id}")]
+
+        fail_once = "MOCK:fail_verify_once" in prompt
+        marker = cwd / ".mock_state" / f"{unit_id}.failed_once"
+        is_retry = "did not pass its verification/audit gate" in prompt
+        sabotage = fail_once and not marker.exists() and not is_retry
+
+        for rel, content in writes:
+            path = cwd / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            body = "SABOTAGED" if sabotage else content
+            path.write_text(body + "\n", encoding="utf-8")
+            on_event(AgentEvent(kind="tool", tool="write", arg=rel))
+            _git(["add", rel], cwd)
+        if sabotage:
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text("1", encoding="utf-8")
+
+        res = _git(["commit", "-m", f"mock({unit_id}): {'broken first draft' if sabotage else 'implement goal'}"], cwd)
+        combined = res.stdout + res.stderr
+        nothing_staged = "nothing to commit" in combined or "nothing added to commit" in combined
+        if res.returncode != 0 and not nothing_staged:
+            return AgentResult(ok=False, error=f"mock commit failed: {combined.strip()[:400]}")
+        text = (f"Mock worker finished unit {unit_id}: wrote {len(writes)} file(s) and committed."
+                + (" (intentionally broken first draft)" if sabotage else ""))
+        on_event(AgentEvent(kind="text", text=text))
+        return AgentResult(ok=True, text=text)
+
+    # -- auditor -------------------------------------------------------------- #
+    def _audit(self, prompt: str, cwd: Path, on_event: OnEvent) -> AgentResult:
+        m = _AUDIT_UNIT_RE.search(prompt)
+        unit_id = m.group(1) if m else "unit"
+        on_event(AgentEvent(kind="tool", tool="git diff", arg="(mock audit)"))
+        if "MOCK:audit_fail_once" in prompt:
+            marker = cwd / ".mock_state" / f"{unit_id}.audit_failed_once"
+            if not marker.exists():
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text("1", encoding="utf-8")
+                return AgentResult(ok=True, text=(
+                    "Reviewed the diff against the fork point.\n"
+                    "AUDIT: FAIL\n"
+                    f"- mock finding: {unit_id} committed a placeholder that does not satisfy the goal."
+                ))
+        return AgentResult(ok=True, text=(
+            "Reviewed the diff against the fork point. Scope respected, nothing weakened.\n"
+            "AUDIT: PASS"
+        ))

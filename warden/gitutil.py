@@ -1,0 +1,64 @@
+"""Git helpers + worktree lifecycle. One branch + one worktree per edit unit."""
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from typing import List
+
+from . import WardenError
+
+
+def run_git(args: List[str], cwd: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "--no-pager", *args], cwd=str(cwd), capture_output=True, text=True
+    )
+
+
+def branch_name(run: str, unit_id: str) -> str:
+    return f"warden/{run}/{unit_id}"
+
+
+def worktree_dir(worktree_root: Path, run: str, unit_id: str) -> Path:
+    return worktree_root / f"{run}__{unit_id}"
+
+
+def ensure_worktree(repo: Path, worktree_root: Path, run: str, unit_id: str,
+                    base_ref: str) -> tuple[Path, str]:
+    """Create (or resume into) the unit's worktree. Returns (path, fork_commit).
+
+    Idempotent: an existing worktree/branch is reused so a relaunched wave
+    continues from committed partial work instead of losing it.
+    """
+    wt = worktree_dir(worktree_root, run, unit_id)
+    branch = branch_name(run, unit_id)
+    if wt.exists():
+        fork = run_git(["merge-base", branch, base_ref], repo).stdout.strip() or \
+            run_git(["rev-parse", "HEAD"], wt).stdout.strip()
+        return wt, fork
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    exists = run_git(["rev-parse", "--verify", branch], repo).returncode == 0
+    args = ["worktree", "add"]
+    if exists:
+        args += [str(wt), branch]
+    else:
+        args += ["-b", branch, str(wt), base_ref]
+    res = run_git(args, repo)
+    if res.returncode != 0:
+        raise WardenError(f"git worktree add failed for {unit_id}: {res.stderr.strip()}")
+    fork = run_git(["rev-parse", "HEAD"], wt).stdout.strip()
+    return wt, fork
+
+
+def remove_worktrees(repo: Path, worktree_root: Path, run: str, unit_ids: List[str]) -> List[str]:
+    removed = []
+    for uid in unit_ids:
+        wt = worktree_dir(worktree_root, run, uid)
+        if wt.exists():
+            run_git(["worktree", "remove", "--force", str(wt)], repo)
+            removed.append(str(wt))
+    run_git(["worktree", "prune"], repo)
+    return removed
+
+
+def current_branch(repo: Path) -> str:
+    return run_git(["rev-parse", "--abbrev-ref", "HEAD"], repo).stdout.strip()
