@@ -26,9 +26,14 @@ A wave only reports green when every unit survived both gates. Warden never
 auto-merges; it hands you audited branches and keeps integration a human
 decision.
 
+The same gate also works on branches Warden did not produce: point
+`warden verify` at any agent branch from any tool and get an evidence-backed
+verdict with CI exit codes.
+
 ![Live wave on the Warden dashboard](docs/assets/warden-dashboard-live.gif)
 
-**[Watch the 105-second product video](docs/assets/warden-product-video.mp4)** for the full tour.
+**[Watch the 105-second product video](https://gentoflakes.github.io/warden/assets/warden-product-video.mp4)**
+(plays in the browser; also attached to the [latest release](https://github.com/Gentoflakes/warden/releases/latest)).
 
 ## 60-second tour, no API key
 
@@ -42,6 +47,36 @@ deterministic mock agent: two units run in parallel, one ships a broken first
 draft that the verify gate catches and feeds back, one gets rejected by the
 auditor and fixed on retry, and a final unit waits on all three. The live
 dashboard opens in your browser while it runs.
+
+## The audit gate, standalone: `warden verify`
+
+You do not have to adopt waves or manifests to get value out of Warden. If an
+agent (any agent: Claude Code, a Conductor/Claude Squad workspace, a Cursor
+background agent, a coworker) left you a branch, Warden will tell you whether
+to trust it:
+
+```bash
+warden verify agent/payment-retry --check "pytest -q" --goal @ticket.md
+```
+
+What happens, in order:
+
+1. **Fork point** is computed (`merge-base` with your base ref), so only the
+   branch's own commits are under audit.
+2. **Clean room**: a fresh detached worktree at the branch tip. The agent's
+   own working directory and its claims of "all tests pass" are never
+   trusted; everything is re-derived.
+3. **Deterministic gates**: every `--check` command re-runs in the clean room.
+4. **Claim-vs-reality**: commit messages are treated as claims. The audit
+   agent cross-checks each claim against the actual diff and flags anything
+   the diff does not support.
+5. **Independent audit**: a fresh-context agent applies the same fail-closed
+   rules waves use (scope, weakened validation, symptom patches, interface
+   breaks) and must produce a structural `AUDIT: PASS` / `AUDIT: FAIL`.
+
+Exit codes are CI-ready: 0 pass, 1 fail (gate or verdict), 2 audit
+infrastructure failure, which is never treated as a pass. `--json` gives a
+machine-readable report.
 
 ## The pipeline
 
@@ -133,8 +168,21 @@ dashboard: a gantt timeline with dependency arrows, a live agent graph
 showing the current tool per agent, per-unit drill-down with commits, the
 full event waterfall, and live log tails.
 
+The timeline mid-wave: two units already audited green, `csrf_hardening` on
+attempt 2 because the auditor rejected attempt 1, the integration gate
+queued on its three dependencies:
+
+![Timeline](docs/assets/dashboard-timeline.png)
+
+The agent graph, live, with the auditor's current tool call under the unit:
+
 ![Agent graph](docs/assets/dashboard-agent-graph.png)
-![Units](docs/assets/dashboard-units.png)
+
+And the per-unit trace, which is the whole point of Warden in one screen:
+attempt 1, verify pass, `AUDIT: FAIL`, the finding fed back, attempt 2,
+`AUDIT: PASS`, unit green. Nothing became "succeeded" by claiming to be:
+
+![Audit drawer: FAIL, evidence fed back, retry, PASS](docs/assets/dashboard-audit-drawer.png)
 
 ## Runners: bring your own agent
 
@@ -174,6 +222,7 @@ typo stops the wave at t=0 instead of failing an agent at t=20min.
 | `warden plan` | compile a spec/tickets into a lintable manifest (read-only agent) |
 | `warden lint` | check a manifest against lesson-derived rules |
 | `warden run` | launch or resume a wave (opens the dashboard) |
+| `warden verify` | audit ANY agent branch: clean-room checks + independent verdict, CI exit codes |
 | `warden status` | unit states for a wave |
 | `warden reset` | reset failed units (or all) to pending |
 | `warden clean` | remove a wave's worktrees |
@@ -199,59 +248,63 @@ typo stops the wave at t=0 instead of failing an agent at t=20min.
 
 ## What makes Warden different
 
-Most tools in this space are session managers: they spawn agents in parallel
-worktrees and give you a UI to watch. Warden's position is that **the
-bottleneck is not spawning, it is trusting**. Concretely:
+Everything else in this space lives on one of two sides of a gap:
 
-1. **Independent audit as a first-class gate.** Not self-review by the same
-   context that wrote the code; a fresh agent, adversarial rules, structural
-   verdict, fail-closed parsing. Audit failures carry file:line evidence back
-   into the retry prompt.
-2. **A linter that encodes operational scar tissue.** Every rule maps to a
-   real production failure mode of multi-agent waves (scope-blind verify
-   commands, wave-wide gates on mid-chain units, thin goals, undeclared
-   overlap). Your manifest fails before your agents do.
-3. **Declared file scope as the concurrency primitive.** Conflict-aware
-   scheduling from `touches`, worktree isolation, and scope-violation audits
-   mean parallel agents stop stepping on each other by construction instead
-   of by luck.
-4. **Runner-agnostic by contract.** The engine speaks a four-method runner
-   interface; adapters own the vendor quirks. Your workflow is not welded to
-   one vendor's CLI, and audits can run on a different vendor than workers.
-5. **A paper trail.** Every decision (attempts, tool calls, verdicts,
-   failures) is an event in a JSONL stream you can replay, export, or feed
-   into anything OTel-shaped.
+- **Session managers** (Conductor, Claude Squad, Emdash, Sculptor, vibe-kanban,
+  Claude Code's own `--worktrees`) solve *running* agents in parallel:
+  worktrees, tabs, a UI to watch. When an agent announces "done, all tests
+  pass", they take its word for it. None of them re-verify the claim, none of
+  them audit the diff, and the burden of reviewing N branches is exactly
+  where it was before: on you.
+- **AI code reviewers** (CodeRabbit, Bugbot, Greptile) audit diffs, but only
+  as PR comments, late in the loop, with no contract to check against: they
+  do not know what the agent was *supposed* to do, what files it was allowed
+  to touch, or which checks define done. They advise; nothing is gated.
+
+Warden is the gate between those two sides, and it is built from parts the
+others do not have:
+
+| | Session managers | AI PR reviewers | Plain CI | Warden |
+|---|---|---|---|---|
+| Parallel isolation (worktrees, branch per unit) | yes | - | - | yes |
+| Conflict-aware scheduling from declared file scopes | - | - | - | yes |
+| Re-runs checks in a clean room (never trusts "tests pass") | - | - | yes | yes |
+| Knows the goal + allowed scope, audits against them | - | - | - | yes |
+| Independent fresh-context audit with a fail-closed verdict | - | advisory comments | - | yes, gating |
+| Rejection evidence fed back into an automatic retry | - | - | - | yes |
+| Claim-vs-reality check of commit messages against the diff | - | - | - | yes |
+| Works with any agent CLI, audits can use a different vendor | single-vendor mostly | n/a | n/a | yes |
+| Replayable decision trail (JSONL, OTel GenAI-shaped) | partial | - | logs | yes |
+
+The one-line version: **other tools help you run ten agents; Warden is the
+reason you can merge what they produce without reading every line yourself.**
+And because the gate is a standalone command (`warden verify`), you can keep
+your current spawning tool and still get the trust layer.
 
 See [docs/research/missing-piece-research.md](docs/research/missing-piece-research.md)
-for the market research behind these choices.
+for the market research behind this positioning (who solved what, and where
+the gap is).
 
 ## Roadmap
 
-The research above points at one wedge, and the next milestones build it out:
-
-1. **`warden verify <branch>`**: the audit gate as a standalone command for
-   ANY agent-produced branch (Claude Code, Conductor, Emdash, bare
-   worktrees), no manifest adoption required: re-run declared checks in a
-   clean worktree, diff against the fork point, structural verdict with
-   evidence, CI exit codes.
-2. **GitHub Action**: the verdict as a PR check with a single structured
-   comment.
-3. **`warden digest`**: the morning review for overnight waves: rank every
+1. **GitHub Action**: the `warden verify` verdict as a PR check with a single
+   structured comment.
+2. **`warden digest`**: the morning review for overnight waves: rank every
    pending agent branch by risk, predict pairwise merge conflicts, propose a
    merge order.
-4. **Provenance trailers**: Assisted-by and audit-verdict trailers on
+3. **Provenance trailers**: Assisted-by and audit-verdict trailers on
    verified merges (EU AI Act / SOC2 evidence chain for free).
 
 ## Project layout
 
 ```
 warden/            the engine (config, manifest, state, engine, planner,
-                   dashboard, events, gitutil, models, prompts, cli)
+                   verify, dashboard, events, gitutil, models, prompts, cli)
 warden/runners/    one adapter per agent CLI + the mock
 skills/            planning skills (vendored, MIT) + warden doctrine skills
 examples/          annotated real-world manifest
 docs/              getting-started, how-it-works, research, assets
-tests/             30 tests incl. an end-to-end mock wave in a temp git repo
+tests/             36 tests incl. an end-to-end mock wave in a temp git repo
 ```
 
 Docs: [getting started](docs/getting-started.md) |

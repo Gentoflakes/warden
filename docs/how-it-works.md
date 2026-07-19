@@ -128,6 +128,28 @@ names, compact args, verdicts, outcomes), never prompt or response bodies.
 The dashboard is just a renderer over this stream plus the state files; you
 can point anything else at the same files.
 
+## `warden verify`: the gate without the wave
+
+`verify_branch` reuses the audit machinery on an arbitrary branch:
+
+1. Fork point = `merge-base(branch, --base)`, default base `HEAD`. A branch
+   with no commits past the fork point is an error, not a pass.
+2. A detached clean-room worktree is created at the branch tip (in a temp
+   dir, removed afterwards). All `--check` commands re-run there; the branch
+   author's environment and claims are irrelevant.
+3. The audit prompt is the standalone variant of the wave auditor's rules
+   plus one extra step: commit messages are treated as claims and
+   cross-checked against `git diff fork..tip`. If `--goal` / `--touches` are
+   given, the goal and scope audits apply exactly as in a wave; if not, the
+   auditor derives intent from the commit claims and flags unrelated churn.
+4. The verdict parser is the same fail-closed one waves use. No structural
+   verdict means exit code 2 (infrastructure failure), never a pass.
+
+This is the piece you can adopt without adopting anything else: keep
+spawning agents with whatever tool you like, and put `warden verify` between
+their branches and your merge button (locally or in CI via `--json` and the
+exit code).
+
 ## Publishing
 
 `publish` in the manifest controls what workers do after their final commit:

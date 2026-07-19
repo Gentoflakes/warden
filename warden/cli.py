@@ -176,6 +176,29 @@ def cmd_run(args) -> int:
     return code
 
 
+def cmd_verify(args) -> int:
+    cfg = Config.load()
+    from .models import resolve_or_fail
+    from .verify import verify_branch
+    r = _runner_for(cfg, args.runner)
+    model = args.model or cfg.get("audit_model") or cfg.get("default_model") or ""
+    if model:
+        model = resolve_or_fail(model, r.list_models(), cfg.get("model_aliases") or {}, "audit model")
+    goal = args.goal
+    if goal.startswith("@"):
+        goal = Path(goal[1:]).read_text(encoding="utf-8", errors="replace")
+    touches = [t.strip() for t in (args.touches or "").split(",") if t.strip()]
+    report = verify_branch(
+        cfg, r, args.branch, base_ref=args.base, model=model,
+        checks=args.check or [], goal=goal, touches=touches, quiet=args.json)
+    if args.json:
+        print(report.to_json())
+    else:
+        print()
+        print(report.to_markdown())
+    return report.exit_code
+
+
 def cmd_status(args) -> int:
     cfg = Config.load()
     path = _resolve_manifest_path(cfg, args.manifest)
@@ -266,6 +289,17 @@ def main(argv=None) -> int:
     p.add_argument("--runner", default="")
     p.add_argument("--no-dash", action="store_true", help="do not start/open the dashboard")
     p.set_defaults(fn=cmd_run)
+
+    p = sub.add_parser("verify", help="audit ANY agent-produced branch: clean-room re-checks + independent audit verdict")
+    p.add_argument("branch", help="the branch to verify")
+    p.add_argument("--base", default="", help="ref the branch forked from (default HEAD; merge-base is used)")
+    p.add_argument("--check", action="append", help="deterministic command to re-run in the clean room (repeatable)")
+    p.add_argument("--goal", default="", help="what the branch was supposed to do (text or @file)")
+    p.add_argument("--touches", default="", help="comma-separated declared file scope (optional)")
+    p.add_argument("--model", default="", help="audit model (fuzzy ok; defaults to audit_model)")
+    p.add_argument("--runner", default="")
+    p.add_argument("--json", action="store_true", help="machine-readable report on stdout")
+    p.set_defaults(fn=cmd_verify)
 
     p = sub.add_parser("status", help="print unit states for a wave")
     p.add_argument("--manifest", required=True)
