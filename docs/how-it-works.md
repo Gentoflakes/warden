@@ -1,0 +1,152 @@
+# How Warden works
+
+This is the deeper tour: the exact lifecycle of a unit, the audit contract,
+scheduling semantics, the event stream, and the failure-handling rules. It
+assumes you read the README.
+
+## Unit lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending
+    pending --> running: deps green + no touches conflict + slot free
+    pending --> blocked: a dependency failed
+    running --> verify: worker finished attempt
+    verify --> audit: verify passed (edit units)
+    verify --> running: verify failed, attempts left (evidence fed back)
+    audit --> succeeded: AUDIT PASS
+    audit --> running: AUDIT FAIL, attempts left (findings fed back)
+    verify --> failed: attempts exhausted
+    audit --> failed: attempts exhausted or audit infra error
+    running --> failed: worker error (non-transient)
+    succeeded --> [*]
+    failed --> [*]
+    blocked --> [*]
+```
+
+Each `edit` unit gets its own branch `warden/<wave>/<unit>` and its own git
+worktree under `~/.warden/worktrees/<repo>/`. Worktrees live outside the repo
+on purpose: in-repo worktrees confuse recursive tooling, inherit gitignore
+surprises, and slow `git status` to a crawl. `explore` units run read-only in
+the repo itself and produce analysis, not commits.
+
+The fork commit of the branch is recorded as `base_commit` in the state file.
+That commit, not a branch name, is what the auditor diffs against; the
+integration branch advancing mid-wave never invalidates a unit's audit.
+
+## Retry semantics: three failure classes, three behaviors
+
+| Class | Example | Behavior |
+|---|---|---|
+| Transient infra | rate limit, dead socket, CLI launch failure | retried with backoff, does NOT burn an attempt |
+| Gate failure | verify command exits non-zero, audit FAIL | evidence appended to the worker's next attempt; burns an attempt |
+| Audit infra | auditor cannot run at all | unit fails with an orchestrator-problem error; workers never see it |
+
+The distinction exists because feeding infrastructure noise to a worker as if
+it were a code defect sends it chasing ghosts, and burning attempts on rate
+limits starves real work.
+
+Because agent CLI sessions are stateless across launches, a retry prompt is
+the ORIGINAL goal plus the gate evidence in one message, so the worker never
+starts a fix attempt without the full context of what it was building.
+
+## The audit contract
+
+The auditor is a separate agent invocation with fresh context and (usually) a
+cheaper model. It receives the unit goal, the declared scope, and the fork
+commit, and must run the diff itself. The procedure it is bound to:
+
+1. **Diff audit**: `git diff <fork>..HEAD`; every required addition/deletion
+   in the goal actually happened (grep for symbols that must be GONE and ones
+   that must EXIST).
+2. **Scope audit**: every changed file is inside the declared scope.
+3. **No-touch audit**: sibling-owned seams are untouched.
+4. **Fail-closed audit**: no weakened validation, no errors downgraded to
+   warnings, no silent fallbacks, no hardcoded test-specific values.
+5. **Symptom-patch audit** (automatic FAIL): string/regex matching on user or
+   model text to steer decisions, case-specific conditionals in generic code,
+   bolted-on alias tables, prompt text tuned to a test.
+6. **Interface audit**: exported symbols with external callers keep
+   compatible signatures (grep call sites).
+7. **Quality audit**: no duplicate logic, narrating comments, unrelated churn.
+
+The verdict must be a line that IS `AUDIT: PASS` or `AUDIT: FAIL` (markdown
+decoration tolerated, quoted mentions ignored). Anything else is a fail. This
+parser is deliberately paranoid; both of its rules exist because a prior
+version recorded a wrong verdict in production.
+
+Auditors run with shell access even though they are instructed read-only:
+strict permission modes on several CLIs block `git diff`, and an auditor that
+cannot diff is theater. The read-only discipline is enforced by prompt and
+was never violated across hundreds of production audits; your worktree is
+also a branch, so any hypothetical edit is visible and revertible.
+
+## Scheduling
+
+The engine ticks twice a second:
+
+1. Harvest finished futures into the state file; emit `unit_finished`.
+2. Mark units `blocked` whose dependency failed (they can never run).
+3. Start at most ONE ready unit per tick (deps green, no `touches`
+   intersection with running units, slot under `max_parallel`). One-per-tick
+   plus per-runner spawn spacing prevents concurrent session boots from
+   stampeding a runner's local backend, which has killed whole waves.
+
+`serialize_touches: false` disables the intersection check for waves whose
+units edit disjoint line ranges of shared files; the manifest linter then
+reminds you to tell each unit to touch only its own rows.
+
+## State and resumability
+
+`<manifest>.state.json` sits next to the manifest and is atomically rewritten
+on every transition. Re-running `warden run`:
+
+- skips `succeeded` units entirely,
+- reuses existing worktrees and branches (committed work survives),
+- re-runs `pending`/`failed`-reset units from their current branch state.
+
+If the orchestrator is killed, `running` states in the file are lies;
+the next run patches them to `failed` with an explicit reason rather than
+showing phantom running units.
+
+## The event stream
+
+One append-only JSONL file per wave: `.warden/logs/<wave>.events.jsonl`.
+Field names follow the OpenTelemetry GenAI vocabulary so an OTLP export is a
+mapping, not a rewrite. Only decisions and structures are recorded (tool
+names, compact args, verdicts, outcomes), never prompt or response bodies.
+
+| event | emitted when |
+|---|---|
+| `unit_started` / `unit_finished` | scheduler picks up / records a unit |
+| `agent_started` | a worker or auditor process launches (role, model, runner) |
+| `attempt_started` / `attempt_finished` | per work attempt, with outcome |
+| `tool_call` | the agent uses a tool (name + compact arg, e.g. a path) |
+| `verify_finished` | deterministic gate result |
+| `audit_verdict` | pass / fail / infra_error |
+
+The dashboard is just a renderer over this stream plus the state files; you
+can point anything else at the same files.
+
+## Publishing
+
+`publish` in the manifest controls what workers do after their final commit:
+
+- `none` (default): branches stay local; you integrate.
+- `push`: workers push `warden/<wave>/<unit>` to origin.
+- `pr`: workers push and open a PR against `pr_base` with `gh`.
+
+Warden itself never merges. The coordination skill
+(`skills/warden-coordination/SKILL.md`) documents the integration discipline:
+merge audited branches in dependency order and re-run the suite on every
+merge result, because two individually green branches can conflict
+semantically with zero git conflicts.
+
+## Security posture
+
+- Workers run unattended with edit and shell permissions INSIDE a dedicated
+  worktree of your repo, with your credentials. Treat a wave like CI with
+  push access: review manifests before running, review branches before
+  merging.
+- Warden adds no network services except the localhost dashboard.
+- Event stream and logs stay on disk in `.warden/`; nothing is uploaded.

@@ -48,7 +48,15 @@ def ensure_worktree(repo: Path, worktree_root: Path, run: str, unit_id: str,
     res = run_git(args, repo)
     if res.returncode != 0:
         raise WardenError(f"git worktree add failed for {unit_id}: {res.stderr.strip()}")
-    fork = run_git(["rev-parse", "HEAD"], wt).stdout.strip()
+    if exists:
+        # Reusing a surviving branch (resume): the branch tip may already
+        # carry unit commits, so the audit fork point is the merge-base with
+        # the wave base, never the tip (a tip fork point makes the audit diff
+        # empty and blinds the auditor).
+        fork = run_git(["merge-base", branch, base_ref], repo).stdout.strip() or \
+            run_git(["rev-parse", "HEAD"], wt).stdout.strip()
+    else:
+        fork = run_git(["rev-parse", "HEAD"], wt).stdout.strip()
     return wt, fork
 
 
