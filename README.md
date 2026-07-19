@@ -1,6 +1,14 @@
 # Warden
 
+[![CI](https://github.com/Gentoflakes/warden/actions/workflows/ci.yml/badge.svg)](https://github.com/Gentoflakes/warden/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
+[![Zero runtime deps](https://img.shields.io/badge/runtime%20deps-0-brightgreen.svg)](pyproject.toml)
+
 **Audit-gated orchestration for parallel coding agents.**
+
+> Every tool helps you run ten agents. Warden tells you which of the ten
+> branches you can actually merge.
 
 Spawning five coding agents is easy now; every tool does it. Knowing which of
 the five branches you can actually merge is the part nobody solved. Warden
@@ -18,7 +26,9 @@ A wave only reports green when every unit survived both gates. Warden never
 auto-merges; it hands you audited branches and keeps integration a human
 decision.
 
-![Warden timeline](docs/assets/dashboard-timeline.png)
+![Live wave on the Warden dashboard](docs/assets/warden-dashboard-live.gif)
+
+**[Watch the 105-second product video](docs/assets/warden-product-video.mp4)** for the full tour.
 
 ## 60-second tour, no API key
 
@@ -215,6 +225,23 @@ bottleneck is not spawning, it is trusting**. Concretely:
 See [docs/research/missing-piece-research.md](docs/research/missing-piece-research.md)
 for the market research behind these choices.
 
+## Roadmap
+
+The research above points at one wedge, and the next milestones build it out:
+
+1. **`warden verify <branch>`**: the audit gate as a standalone command for
+   ANY agent-produced branch (Claude Code, Conductor, Emdash, bare
+   worktrees), no manifest adoption required: re-run declared checks in a
+   clean worktree, diff against the fork point, structural verdict with
+   evidence, CI exit codes.
+2. **GitHub Action**: the verdict as a PR check with a single structured
+   comment.
+3. **`warden digest`**: the morning review for overnight waves: rank every
+   pending agent branch by risk, predict pairwise merge conflicts, propose a
+   merge order.
+4. **Provenance trailers**: Assisted-by and audit-verdict trailers on
+   verified merges (EU AI Act / SOC2 evidence chain for free).
+
 ## Project layout
 
 ```
@@ -222,9 +249,21 @@ warden/            the engine (config, manifest, state, engine, planner,
                    dashboard, events, gitutil, models, prompts, cli)
 warden/runners/    one adapter per agent CLI + the mock
 skills/            planning skills (vendored, MIT) + warden doctrine skills
-docs/              deeper docs and research
-tests/             29 tests incl. an end-to-end mock wave in a temp git repo
+examples/          annotated real-world manifest
+docs/              getting-started, how-it-works, research, assets
+tests/             30 tests incl. an end-to-end mock wave in a temp git repo
 ```
+
+Docs: [getting started](docs/getting-started.md) |
+[how it works](docs/how-it-works.md) |
+[skills pack](skills/README.md) |
+[contributing](CONTRIBUTING.md)
+
+## Contributing
+
+PRs welcome; read [CONTRIBUTING.md](CONTRIBUTING.md) first. The two
+non-negotiables: zero runtime dependencies, and every new rule or guard must
+name the failure mode it prevents.
 
 ## License
 

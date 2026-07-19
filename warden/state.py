@@ -71,6 +71,15 @@ class State:
     def _flush(self) -> None:
         tmp = self.path.with_suffix(self.path.suffix + ".tmp")
         tmp.write_text(json.dumps(self.data, indent=2), encoding="utf-8")
+        # On Windows, os.replace fails with EACCES while a reader (the
+        # dashboard polls this file) has it open. Retry briefly; readers hold
+        # it for milliseconds. Without this, observing a wave could kill it.
+        for attempt in range(20):
+            try:
+                tmp.replace(self.path)
+                return
+            except PermissionError:
+                time.sleep(0.02 * (attempt + 1))
         tmp.replace(self.path)
 
 

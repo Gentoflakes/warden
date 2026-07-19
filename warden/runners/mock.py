@@ -16,6 +16,7 @@ gates, retries, events, dashboard.
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import time
@@ -48,7 +49,9 @@ class MockRunner(Runner):
 
     def run(self, prompt: str, cwd: Path, model: str, on_event: OnEvent,
             readonly: bool = False, timeout_s: int = 3600) -> AgentResult:
-        time.sleep(0.4)  # visible on the dashboard timeline
+        # Visible on the dashboard timeline; WARDEN_MOCK_DELAY_S stretches it
+        # so screencasts and live demos have watchable pacing.
+        time.sleep(float(os.environ.get("WARDEN_MOCK_DELAY_S", "0.4")))
         if _AUDIT_UNIT_RE.search(prompt):
             return self._audit(prompt, cwd, on_event)
         if readonly or "READ-ONLY EXPLORATION" in prompt:
