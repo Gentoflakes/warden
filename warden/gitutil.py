@@ -35,6 +35,9 @@ def ensure_worktree(repo: Path, worktree_root: Path, run: str, unit_id: str,
         fork = run_git(["merge-base", branch, base_ref], repo).stdout.strip() or \
             run_git(["rev-parse", "HEAD"], wt).stdout.strip()
         return wt, fork
+    # A worktree deleted from disk stays registered in git and blocks
+    # `worktree add` with "missing but already registered"; prune first.
+    run_git(["worktree", "prune"], repo)
     wt.parent.mkdir(parents=True, exist_ok=True)
     exists = run_git(["rev-parse", "--verify", branch], repo).returncode == 0
     args = ["worktree", "add"]

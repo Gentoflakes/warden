@@ -35,7 +35,8 @@ class CodexRunner(Runner):
         else:
             cmd += ["--full-auto"]
         cmd += self.extra_args
-        cmd.append(prompt)
+        # "-" is codex's explicit read-the-prompt-from-stdin marker.
+        cmd.append(prompt if prompt else "-")
         return cmd
 
     def _parse_line(self, line: str, on_event: OnEvent) -> Optional[str]:

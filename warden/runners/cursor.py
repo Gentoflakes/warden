@@ -72,12 +72,18 @@ class CursorRunner(Runner):
                     on_event(AgentEvent(kind="tool", tool=block.get("name", "?"),
                                         arg=compact_tool_arg(block.get("input"))))
         elif t == "tool_call":
-            # Newer stream-json shape: {"type":"tool_call","subtype":"started",...}
+            # Shape: {"type":"tool_call","subtype":"started","tool_call":
+            #   {"readToolCall":{"args":{"path":...}}, "toolCallId":...}}
             if obj.get("subtype") == "started":
                 call = obj.get("tool_call") or {}
-                name = call.get("name") or obj.get("name") or "?"
-                on_event(AgentEvent(kind="tool", tool=str(name),
-                                    arg=compact_tool_arg(call.get("args") or call)))
+                name = "?"
+                args = None
+                for key, val in call.items():
+                    if key.endswith("ToolCall") and isinstance(val, dict):
+                        name = key[: -len("ToolCall")]
+                        args = val.get("args")
+                        break
+                on_event(AgentEvent(kind="tool", tool=name, arg=compact_tool_arg(args)))
         elif t == "result":
             return obj.get("result", "") or ""
         return None

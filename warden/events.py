@@ -19,7 +19,7 @@ _LOCK = threading.Lock()
 # touching right now" (a path, command, or pattern).
 TOOL_ARG_KEYS = (
     "path", "file_path", "target_file", "command",
-    "pattern", "glob_pattern", "query", "url", "search_term",
+    "pattern", "glob_pattern", "globPattern", "query", "url", "search_term",
 )
 
 

@@ -21,6 +21,13 @@ def test_quoted_mention_does_not_count():
     assert parse_audit_verdict(text) is False
 
 
+def test_bold_markdown_verdict_counts():
+    # A live cursor-agent auditor wrote exactly this and a strict parser
+    # recorded a passing audit as FAIL.
+    assert parse_audit_verdict("findings...\n\n**AUDIT: PASS**\n\nAll good.") is True
+    assert parse_audit_verdict("### AUDIT: FAIL\n- defect at x.py:3") is False
+
+
 # ---- fuzzy model resolution ------------------------------------------------ #
 
 CURSOR_MODELS = [

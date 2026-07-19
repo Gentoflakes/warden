@@ -150,13 +150,16 @@ def parse_audit_verdict(text: str) -> bool:
     """Extract the auditor's verdict, tolerating preamble lines before it.
 
     Scans for lines that ARE the verdict (line-anchored, so quoted mentions in
-    findings do not count). Fail-closed: any FAIL line, or no verdict line at
-    all, means fail. This exact function exists because a positional
-    startswith parser once recorded a passing audit as FAIL.
+    findings do not count). Markdown emphasis around the verdict line
+    (`**AUDIT: PASS**`, `# AUDIT: FAIL`) is stripped: models decorate verdicts
+    no matter how the prompt begs. Fail-closed: any FAIL line, or no verdict
+    line at all, means fail. This function exists because a positional
+    startswith parser once recorded a passing audit as FAIL, and a bold
+    verdict once did the same to a live wave.
     """
-    verdicts = [
-        ln.strip().upper()
-        for ln in text.splitlines()
-        if ln.strip().upper() in ("AUDIT: PASS", "AUDIT: FAIL")
-    ]
+    verdicts = []
+    for ln in text.splitlines():
+        bare = ln.strip().strip("*_#`>").strip().upper()
+        if bare in ("AUDIT: PASS", "AUDIT: FAIL"):
+            verdicts.append(bare)
     return bool(verdicts) and "AUDIT: FAIL" not in verdicts

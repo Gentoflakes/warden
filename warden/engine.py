@@ -20,6 +20,7 @@ Design guarantees carried over from production use:
 """
 from __future__ import annotations
 
+import sys
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -106,10 +107,26 @@ class Engine:
         return self.cfg.logs_dir / (f"{uid}.audit.log" if kind == "audit" else f"{uid}.log")
 
     def _say(self, msg: str) -> None:
-        if not self.quiet:
+        if self.quiet:
+            return
+        try:
             print(msg, flush=True)
+        except UnicodeEncodeError:
+            # Windows consoles often use cp1252; agent text may not fit in it.
+            enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+            print(msg.encode(enc, errors="replace").decode(enc, errors="replace"), flush=True)
 
     def _run_unit(self, u: Unit) -> Dict[str, Any]:
+        # A worker thread must NEVER let an exception escape: the engine loop
+        # records the dict it returns, and anything raised would otherwise
+        # take the whole wave down with it.
+        try:
+            return self._run_unit_inner(u)
+        except Exception as err:  # noqa: BLE001
+            return {"status": FAILED, "summary": "",
+                    "error": f"{type(err).__name__}: {err}"}
+
+    def _run_unit_inner(self, u: Unit) -> Dict[str, Any]:
         try:
             cwd = self._prepare_cwd(u)
         except Exception as err:  # noqa: BLE001
@@ -218,8 +235,12 @@ class Engine:
         self.events.emit(event="agent_started", unit=u.id, role="auditor",
                          model=audit_model, runner=self.audit_runner.name)
         try:
+            # readonly=False on purpose: strict read-only modes block the
+            # shell on several runners, and the auditor NEEDS git diff/log.
+            # Read-only behavior is enforced by the audit prompt (production
+            # proven), not by the permission mode.
             result = self.audit_runner.run(prompt=prompt, cwd=cwd, model=audit_model,
-                                           on_event=on_event, readonly=True)
+                                           on_event=on_event, readonly=False)
         except Exception as err:  # noqa: BLE001
             self.events.emit(event="audit_verdict", unit=u.id, verdict="infra_error")
             return False, f"{AUDIT_INFRA_PREFIX}{type(err).__name__}: {err}"
@@ -244,7 +265,11 @@ class Engine:
                 for uid in list(futures):
                     fut = futures[uid]
                     if fut.done():
-                        out = fut.result()
+                        try:
+                            out = fut.result()
+                        except Exception as err:  # noqa: BLE001
+                            out = {"status": FAILED, "summary": "",
+                                   "error": f"worker thread crashed: {type(err).__name__}: {err}"}
                         self.state.set(uid, finished_at=time.time(), **out)
                         self.events.emit(event="unit_finished", unit=uid,
                                          status=out["status"], error=(out.get("error") or "")[:400])

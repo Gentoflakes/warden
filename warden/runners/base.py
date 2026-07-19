@@ -36,6 +36,11 @@ class Runner:
 
     name = "base"
     binary = ""
+    # Deliver the prompt on stdin instead of as an argv element. Prompts
+    # carry multi-KB rule blocks; argv has hard length limits on Windows
+    # (~32k chars for CreateProcess, less through cmd.exe shims) and
+    # oversized argv silently truncates or hangs some CLIs.
+    prompt_via_stdin = True
     # Minimum spacing between process launches. Some backends fail when many
     # sessions boot at once; adapters raise this where they know better.
     spawn_spacing_s = 0.0
@@ -75,17 +80,44 @@ class Runner:
                 time.sleep(cls.spawn_spacing_s - delta)
             Runner._last_spawn = time.monotonic()
 
+    def _resolve_argv(self, cmd: List[str]) -> List[str]:
+        """Make argv launchable on every platform. Windows package managers
+        install CLIs as .cmd/.bat/.ps1 shims which CreateProcess cannot start
+        directly (WinError 2), so wrap them in their interpreter."""
+        resolved = shutil.which(cmd[0])
+        if not resolved:
+            return cmd
+        low = resolved.lower()
+        if low.endswith((".cmd", ".bat")):
+            return ["cmd.exe", "/d", "/c", resolved, *cmd[1:]]
+        if low.endswith(".ps1"):
+            return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                    "-File", resolved, *cmd[1:]]
+        return [resolved, *cmd[1:]]
+
     def run(self, prompt: str, cwd: Path, model: str, on_event: OnEvent,
             readonly: bool = False, timeout_s: int = 3600) -> AgentResult:
-        cmd = self._command(prompt, model, readonly)
+        argv_prompt = "" if self.prompt_via_stdin else prompt
+        cmd = self._resolve_argv(self._command(argv_prompt, model, readonly))
+        if not self.prompt_via_stdin:
+            cmd = [c for c in cmd if c != ""]
         self._gate_spawn()
         try:
             proc = subprocess.Popen(
-                cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                cmd, cwd=str(cwd),
+                stdin=subprocess.PIPE if self.prompt_via_stdin else subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, encoding="utf-8", errors="replace",
             )
         except OSError as err:
             return AgentResult(ok=False, error=f"failed to launch {self.binary}: {err}", retryable=True)
+
+        if self.prompt_via_stdin and proc.stdin is not None:
+            try:
+                proc.stdin.write(prompt)
+                proc.stdin.close()
+            except OSError:
+                pass  # child exited early; its stderr will explain
 
         chunks: List[str] = []
         final: Optional[str] = None
@@ -94,6 +126,20 @@ class Runner:
             if ev.kind == "text":
                 chunks.append(ev.text)
             on_event(ev)
+
+        # Drain stderr concurrently: a child that fills the stderr pipe while
+        # we block reading stdout deadlocks both processes.
+        stderr_chunks: List[str] = []
+
+        def _drain_stderr() -> None:
+            try:
+                for ln in proc.stderr or []:
+                    stderr_chunks.append(ln)
+            except Exception:
+                pass
+
+        drain = threading.Thread(target=_drain_stderr, daemon=True)
+        drain.start()
 
         deadline = time.monotonic() + timeout_s
         assert proc.stdout is not None
@@ -106,12 +152,9 @@ class Runner:
                 if out is not None:
                     final = out
         finally:
-            stderr = ""
-            try:
-                stderr = proc.stderr.read() if proc.stderr else ""
-            except Exception:
-                pass
             proc.wait()
+            drain.join(timeout=5)
+            stderr = "".join(stderr_chunks)
 
         text = final if final is not None else "".join(chunks)
         if proc.returncode != 0:
