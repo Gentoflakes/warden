@@ -289,10 +289,15 @@ the gap is).
 
 1. **GitHub Action**: the `warden verify` verdict as a PR check with a single
    structured comment.
-2. **`warden digest`**: the morning review for overnight waves: rank every
+2. **`warden watch` (Sentinel)**: detection and response for running waves:
+   contract-aware rules over the existing event stream (credential-path
+   reads, pipe-to-shell, undeclared remotes, live scope violations), a
+   kill switch, and branch quarantine. Research:
+   [docs/research/agentic-security-research.md](docs/research/agentic-security-research.md).
+3. **`warden digest`**: the morning review for overnight waves: rank every
    pending agent branch by risk, predict pairwise merge conflicts, propose a
    merge order.
-3. **Provenance trailers**: Assisted-by and audit-verdict trailers on
+4. **Provenance trailers**: Assisted-by and audit-verdict trailers on
    verified merges (EU AI Act / SOC2 evidence chain for free).
 
 ## Project layout
