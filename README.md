@@ -78,6 +78,42 @@ Exit codes are CI-ready: 0 pass, 1 fail (gate or verdict), 2 audit
 infrastructure failure, which is never treated as a pass. `--json` gives a
 machine-readable report.
 
+## Steer a running agent without stopping it: `warden steer`
+
+Once an agent is launched, every tool gives you exactly two options: kill it
+(losing the context it built) or wait for it to finish going the wrong way.
+Interactive UIs queue your typed messages for the next turn; headless
+orchestrators have nothing at all. Warden adds the third option:
+
+```bash
+# the agent keeps working; your instruction reaches it mid-run
+warden steer csrf_hardening "prefer the v2 client in src/lib/http.py; the retry helper is being deleted" --manifest auth-wave
+
+# pause a unit at its next safe boundary (worktree, branch, attempts survive)
+warden steer csrf_hardening --hold --manifest auth-wave
+warden steer csrf_hardening --release --manifest auth-wave
+
+# same controls live in the dashboard's unit drawer
+```
+
+Delivery is layered, so it degrades gracefully instead of failing silently:
+
+1. **Inbox contract (every runner)**: workers are contracted to check a
+   per-unit steering inbox at safe points (after each major step, before
+   every commit) and to acknowledge what they applied.
+2. **Hook injection (runner-native)**: for CLIs with hook systems, a shipped
+   hook ([`integrations/`](integrations/)) injects pending steering into the
+   conversation on the very next tool call. Claude Code is wired today.
+3. **Boundary injection (guaranteed)**: at every attempt boundary the engine
+   drains undelivered messages straight into the next prompt. Even an agent
+   that never polls receives steering at its next gate.
+
+Every message is tracked sent -> delivered -> acknowledged in a per-unit
+ledger, visible in the dashboard drawer and on the event waterfall, so you
+know whether the agent actually saw your correction. Instructions override
+the original goal where they conflict, and the audit gate still judges the
+final diff, so steering never becomes a backdoor around the contract.
+
 ## The pipeline
 
 ```mermaid
@@ -223,6 +259,7 @@ typo stops the wave at t=0 instead of failing an agent at t=20min.
 | `warden lint` | check a manifest against lesson-derived rules |
 | `warden run` | launch or resume a wave (opens the dashboard) |
 | `warden verify` | audit ANY agent branch: clean-room checks + independent verdict, CI exit codes |
+| `warden steer` | send instructions to a running unit mid-run; hold/release at safe boundaries |
 | `warden status` | unit states for a wave |
 | `warden reset` | reset failed units (or all) to pending |
 | `warden clean` | remove a wave's worktrees |
@@ -273,6 +310,7 @@ others do not have:
 | Independent fresh-context audit with a fail-closed verdict | - | advisory comments | - | yes, gating |
 | Rejection evidence fed back into an automatic retry | - | - | - | yes |
 | Claim-vs-reality check of commit messages against the diff | - | - | - | yes |
+| Steer a running agent mid-task (no kill, no wait) | kill or wait | n/a | n/a | yes, with delivery ledger |
 | Works with any agent CLI, audits can use a different vendor | single-vendor mostly | n/a | n/a | yes |
 | Replayable decision trail (JSONL, OTel GenAI-shaped) | partial | - | logs | yes |
 
@@ -304,12 +342,14 @@ the gap is).
 
 ```
 warden/            the engine (config, manifest, state, engine, planner,
-                   verify, dashboard, events, gitutil, models, prompts, cli)
+                   verify, steering, dashboard, events, gitutil, models,
+                   prompts, cli)
 warden/runners/    one adapter per agent CLI + the mock
+integrations/      runner-native hook packs (Claude Code steering hook)
 skills/            planning skills (vendored, MIT) + warden doctrine skills
 examples/          annotated real-world manifest
 docs/              getting-started, how-it-works, research, assets
-tests/             36 tests incl. an end-to-end mock wave in a temp git repo
+tests/             45 tests incl. end-to-end mock waves in a temp git repo
 ```
 
 Docs: [getting started](docs/getting-started.md) |

@@ -75,6 +75,20 @@ scaffolding, follow the project rules):
 {detail}
 """
 
+STEERING_CONTRACT = """\
+
+=== OPERATOR STEERING CHANNEL ===
+The operator can leave you instructions at ANY time while you work, in:
+  {inbox}
+Check that file at every safe point: after finishing each major step, before
+every commit, and before declaring your unit done. If it lists instructions
+you have not applied yet, they are MANDATORY and override your original goal
+wherever they conflict. After applying one, append a line to
+  {ack}
+in the form: [<id>] applied: <one-line summary>
+Never edit or delete the inbox file itself.
+"""
+
 AUDIT_RULES = """\
 You are an independent read-only AUDITOR for one unit of an orchestrated
 multi-agent change. Another agent has finished its work on this git branch.
@@ -117,7 +131,8 @@ without re-discovery.
 
 def build_worker_prompt(goal: str, unit_id: str, touches: List[str], mode: str,
                         rules_files: List[str], branch: str = "",
-                        publish: str = "none", pr_base: str = "") -> str:
+                        publish: str = "none", pr_base: str = "",
+                        steering_inbox: str = "", steering_ack: str = "") -> str:
     rf = "\n".join(f"  - {p}" for p in rules_files) or NO_RULES_FILES
     scope = "\n".join(f"    - {p}" for p in touches) or "    (none declared)"
     if mode == "explore":
@@ -128,6 +143,8 @@ def build_worker_prompt(goal: str, unit_id: str, touches: List[str], mode: str,
             suffix += PUBLISH_PUSH.format(branch=branch)
         elif publish == "pr":
             suffix += PUBLISH_PR.format(branch=branch, pr_base=pr_base)
+    if steering_inbox:
+        suffix += STEERING_CONTRACT.format(inbox=steering_inbox, ack=steering_ack)
     return (
         f"{SHARED_RULES.format(rules_files=rf)}\n"
         f"=== YOUR UNIT: {unit_id} ===\n"

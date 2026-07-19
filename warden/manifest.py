@@ -105,7 +105,7 @@ class Finding:
     message: str
 
     def __str__(self) -> str:
-        return f"[{self.severity}] {self.unit}: {self.rule} — {self.message}"
+        return f"[{self.severity}] {self.unit}: {self.rule} - {self.message}"
 
 
 _PATHLIKE = re.compile(r"[\w./\\-]+\.(?:py|ts|tsx|js|jsx|go|rs|java|rb|md|json|yaml|yml|toml|sql|sh|ps1)\b")
@@ -178,19 +178,19 @@ def lint(m: Manifest) -> List[Finding]:
                 if not any(tok.endswith(t) or t.endswith(tok) for t in touch_set):
                     out.append(Finding(
                         "W", u.id, "verify-path-not-in-touches",
-                        f"verify references '{tok}' which is not in touches — if the worker "
+                        f"verify references '{tok}' which is not in touches - if the worker "
                         f"must create or edit it, the audit will fail it for scope violation",
                     ))
 
         # LESSON: units without gates ship unverified work.
         if not u.verify:
-            out.append(Finding("W", u.id, "no-verify", "edit unit has no verify commands — nothing gates the result"))
+            out.append(Finding("W", u.id, "no-verify", "edit unit has no verify commands - nothing gates the result"))
 
         # LESSON: workers cannot see the coordinator's conversation. A goal
         # without concrete file pointers forces re-discovery or guessing.
         if len(u.goal) < 120:
             out.append(Finding("W", u.id, "thin-goal",
-                               "goal is very short; workers start with zero context — include "
+                               "goal is very short; workers start with zero context - include "
                                "defect evidence, exact files, and the required end-state"))
         if not _PATHLIKE.search(u.goal) and not u.touches:
             out.append(Finding("W", u.id, "no-file-pointers",
@@ -233,7 +233,7 @@ def lint(m: Manifest) -> List[Finding]:
                                    f"for line-disjoint edits"))
             else:
                 out.append(Finding("W", f"{a.id},{b.id}", "parallel-shared-file",
-                                   f"serialize_touches is false and these units share {sorted(overlap)[0]} — "
+                                   f"serialize_touches is false and these units share {sorted(overlap)[0]} - "
                                    f"tell each unit to touch ONLY its own rows and never reformat shared regions"))
 
     if m.publish == "pr" and not m.pr_base:

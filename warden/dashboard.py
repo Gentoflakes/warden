@@ -26,6 +26,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from .events import EventLog
+from .steering import SteeringChannel
+
 
 def _git(args: list[str], cwd: Path) -> str:
     try:
@@ -146,6 +149,16 @@ class Data:
         row.update(self._unit_event_summary(events, uid, row["status"]))
         return row
 
+    def _steering(self, run: str) -> SteeringChannel:
+        return SteeringChannel(self.root, run)
+
+    def _steer_row(self, run: str, uid: str) -> dict:
+        ch = self._steering(run)
+        msgs = ch.messages(uid)
+        return {"steer_pending": sum(1 for m in msgs if m["status"] != "acked"),
+                "steer_total": len(msgs),
+                "steer_held": ch.is_held(uid)}
+
     def collect_state(self) -> dict:
         units = []
         run_names = []
@@ -170,11 +183,13 @@ class Data:
                 seen.add(uid)
                 row = self._unit_row(uid, st, units_cfg.get(uid, {}), run, events)
                 row["events_run"] = events_run
+                row.update(self._steer_row(events_run, uid))
                 units.append(row)
             for uid, cfg in units_cfg.items():
                 if uid not in seen:
                     row = self._unit_row(uid, {"status": "pending"}, cfg, run, events)
                     row["events_run"] = events_run
+                    row.update(self._steer_row(events_run, uid))
                     units.append(row)
 
         extras = []
@@ -200,6 +215,27 @@ class Data:
 
     def unit_events(self, run: str, uid: str) -> list[dict]:
         return [e for e in self.read_events(run) if e.get("unit") == uid]
+
+    def steering_state(self, run: str, uid: str) -> dict:
+        ch = self._steering(run)
+        return {"messages": ch.messages(uid), "held": ch.is_held(uid)}
+
+    def steer(self, run: str, uid: str, action: str, msg: str) -> dict:
+        ch = self._steering(run)
+        ev = EventLog(self.logs, run)
+        if action == "send" and msg.strip():
+            mid = ch.send(uid, msg, by="dashboard")
+            ev.emit(event="steering_sent", unit=uid, id=mid, msg=msg[:200], by="dashboard")
+            return {"ok": True, "id": mid}
+        if action == "hold":
+            ch.hold(uid, msg or "held from dashboard")
+            ev.emit(event="steering_hold", unit=uid, by="dashboard")
+            return {"ok": True}
+        if action == "release":
+            ch.release(uid)
+            ev.emit(event="steering_released", unit=uid, by="dashboard")
+            return {"ok": True}
+        return {"ok": False, "error": "unknown action or empty message"}
 
 
 PAGE = r"""<!doctype html>
@@ -299,6 +335,22 @@ PAGE = r"""<!doctype html>
   .loglabel { font-size:10px; color:var(--faint); text-transform:uppercase; letter-spacing:.08em; margin:14px 0 5px; }
   .empty { color:var(--faint); font-style:italic; font-size:12px; }
 
+  .steerbox { background:var(--panel2); border:1px solid var(--line2); border-radius:10px; padding:11px 13px; margin:4px 0 16px; }
+  .steerbox .hint { font-size:11px; color:var(--faint); margin-top:6px; }
+  .steerbox textarea { width:100%; background:#0a0d13; color:var(--txt); border:1px solid var(--line);
+                       border-radius:7px; padding:7px 10px; font:12px var(--mono); resize:vertical; min-height:40px; }
+  .steerbox .row { display:flex; gap:8px; margin-top:8px; align-items:center; }
+  .sbtn { background:#1b2a45; border:1px solid #2f5a8f; color:#9ecbff; border-radius:7px; padding:5px 14px;
+          cursor:pointer; font:600 12px 'Segoe UI',system-ui,sans-serif; }
+  .sbtn:hover { background:#22375c; }
+  .sbtn.warn { background:#3a2417; border-color:#8f5a2f; color:#ffc599; }
+  .sbtn.warn:hover { background:#4a2f1d; }
+  .smsg { display:flex; gap:8px; font:11.5px var(--mono); padding:2px 0; align-items:baseline; }
+  .smsg .sid { color:var(--faint); flex:none; }
+  .smsg .stat { flex:none; font-size:9.5px; padding:1px 8px; border-radius:8px; border:1px solid; text-transform:uppercase; }
+  .st-sent { color:#e3b341; border-color:#e3b341; } .st-delivered { color:#58a6ff; border-color:#58a6ff; }
+  .st-acked { color:#3fb950; border-color:#3fb950; }
+  .b-held { color:#ff9bce; border-color:#ff9bce; }
   .xgrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(430px,1fr)); gap:10px; }
   .xcard { background:var(--panel); border:1px solid var(--line); border-radius:11px; padding:10px 13px; }
   .xcard .hd { display:flex; gap:8px; align-items:center; margin-bottom:6px; }
@@ -502,6 +554,8 @@ function renderGraph(){
         : u.status==='succeeded' ? `${fmtDur((u.finished_at||0)-(u.started_at||0))} / ${u.commits.length} commit${u.commits.length===1?'':'s'}${u.audit==='pass'?' / audit ok':''}`
         : u.status==='failed' ? `audit/gate failed after ${u.attempts} attempt${u.attempts===1?'':'s'}`
         : `${(u.touches||[]).length} files in scope`;
+      if (u.steer_held) sub = 'HELD by operator / ' + sub;
+      else if (u.steer_pending) sub += ` / steer ${u.steer_pending} pending`;
       const tool = (u.status==='running' && u.now_tool)
         ? `<div class="tool pulse">&#9656; ${esc(u.now_role==='auditor'?'audit: ':'')}${esc(u.now_tool)}${u.now_arg?' '+esc(u.now_arg.split(/[\\\\/]/).pop()):''}</div>` : '';
       nodesHtml += `<div class="gnode" style="left:${p.x}px;top:${p.y}px;width:${L.NW}px;min-height:${L.NH}px;border-color:${u.status==='running'?col:'var(--line2)'}"
@@ -520,7 +574,7 @@ function renderUnits(){
   const us = S.units.slice().sort((a,b) => (order[a.status]??5)-(order[b.status]??5) || a.id.localeCompare(b.id));
   document.getElementById('ugrid').innerHTML = us.map(u => `
     <div class="ucard" onclick="openDrawer('${esc(u.run)}','${esc(u.id)}')">
-      <div class="hd"><span class="nm">${esc(u.id)}</span><span class="badge b-${u.status}">${esc(u.status)}</span></div>
+      <div class="hd"><span class="nm">${esc(u.id)}</span>${u.steer_held?'<span class="badge b-held">held</span>':''}${u.steer_pending?`<span class="badge b-running" title="steering pending">steer ${u.steer_pending}</span>`:''}<span class="badge b-${u.status}">${esc(u.status)}</span></div>
       <div class="mt">${esc(u.run)} / attempts ${u.attempts}${u.started_at&&u.finished_at?' / '+fmtDur(u.finished_at-u.started_at):''}${u.audit?' / audit '+(u.audit==='pass'?'ok':'FAIL'):''}${u.dirty?' / uncommitted!':''}</div>
       ${u.status==='running'&&u.now_tool?`<div class="tool pulse">&#9656; ${esc(u.now_role==='auditor'?'audit: ':'')}${esc(u.now_tool)}${u.now_arg?' '+esc(u.now_arg.split(/[\\\\/]/).pop()):''}</div>`:''}
       ${u.error?`<div class="mt" style="color:var(--red)">${esc(u.error.slice(0,120))}</div>`:''}
@@ -550,16 +604,23 @@ async function fillDrawer(){
   if (!OPEN) return;
   const u = S.units.find(x => x.run===OPEN.run && x.id===OPEN.id);
   if (!u) return;
-  let ev = [], log = '', alog = '';
+  let ev = [], log = '', alog = '', steer = {messages: [], held: false};
   try {
-    const [re, rl, ra] = await Promise.all([
+    const [re, rl, ra, rs] = await Promise.all([
       fetch(`/api/events?run=${encodeURIComponent(u.events_run||u.run)}&unit=${encodeURIComponent(OPEN.id)}`),
       fetch(`/api/log?unit=${encodeURIComponent(OPEN.id)}&kind=agent`),
-      fetch(`/api/log?unit=${encodeURIComponent(OPEN.id)}&kind=audit`)]);
+      fetch(`/api/log?unit=${encodeURIComponent(OPEN.id)}&kind=audit`),
+      fetch(`/api/steering?run=${encodeURIComponent(u.events_run||u.run)}&unit=${encodeURIComponent(OPEN.id)}`)]);
     ev = (await re.json()).events || [];
     log = (await rl.json()).text || '';
     alog = (await ra.json()).text || '';
+    steer = await rs.json();
   } catch(e){}
+  // The refresh loop re-renders the drawer; a half-typed steering message
+  // must survive that.
+  const prevBox = document.getElementById('steertext');
+  const draft = prevBox ? prevBox.value : '';
+  const hadFocus = prevBox && document.activeElement === prevBox;
   const dur = (u.started_at && u.finished_at) ? fmtDur(u.finished_at-u.started_at)
             : u.started_at ? fmtDur(Date.now()/1000-u.started_at)+' (live)' : '-';
   const d = document.getElementById('drawer');
@@ -574,6 +635,18 @@ async function fillDrawer(){
     </div>
     ${u.goal?`<div class="goalbox">${esc(u.goal)}${u.goal.length>=280?'...':''}</div>`:''}
     ${u.error?`<div class="goalbox" style="border-color:#5c2626;color:#f0a1a8">${esc(u.error)}</div>`:''}
+    <div class="loglabel">steer this agent (mid-run, no restart)</div>
+    <div class="steerbox">
+      ${(steer.messages||[]).map(m=>`<div class="smsg"><span class="sid">[${esc(m.id)}]</span><span class="stat st-${esc(m.status)}">${esc(m.status)}</span><span>${esc(m.msg)}${m.ack?' <span style="color:var(--faint)">/ '+esc(m.ack)+'</span>':''}</span></div>`).join('')}
+      <textarea id="steertext" rows="2" placeholder="e.g. prefer the v2 client in src/lib/http.py; skip the retry helper, it is being removed"></textarea>
+      <div class="row">
+        <button class="sbtn" onclick="steerSend()">send</button>
+        ${steer.held
+          ? '<button class="sbtn warn" onclick="steerAct(\'release\')">release (resume at boundary)</button>'
+          : '<button class="sbtn warn" onclick="steerAct(\'hold\')">hold at next boundary</button>'}
+        <span class="hint">delivery: agent inbox check / next tool call (hooked runners) / next attempt boundary (guaranteed)</span>
+      </div>
+    </div>
     <div class="loglabel">commits (unit-authored)</div>
     <div class="commits">${(u.commits||[]).map(c=>'<div>'+esc(c)+'</div>').join('')||'<span class="empty">no commits yet</span>'}</div>
     <div class="loglabel">event trace / attempts, tool calls, verdicts (${ev.length} events)</div>
@@ -583,7 +656,29 @@ async function fillDrawer(){
     ${alog?`<div class="loglabel">audit agent</div><div class="log audit">${esc(alog)}</div>`:''}
   `;
   const dl = d.querySelector('#dlog'); if (dl) dl.scrollTop = dl.scrollHeight;
+  const box = document.getElementById('steertext');
+  if (box && draft) box.value = draft;
+  if (box && hadFocus) { box.focus(); box.setSelectionRange(box.value.length, box.value.length); }
 }
+
+async function steerPost(action, msg){
+  if (!OPEN) return;
+  const u = S.units.find(x => x.run===OPEN.run && x.id===OPEN.id);
+  if (!u) return;
+  try {
+    await fetch('/api/steer', { method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ run: u.events_run||u.run, unit: u.id, action, msg }) });
+  } catch(e){}
+  await fillDrawer();
+}
+async function steerSend(){
+  const box = document.getElementById('steertext');
+  const msg = (box ? box.value : '').trim();
+  if (!msg) return;
+  if (box) box.value = '';
+  await steerPost('send', msg);
+}
+async function steerAct(action){ await steerPost(action, ''); }
 
 function waterfall(ev, u){
   if (!ev.length) return '<span class="empty">no structured events for this unit yet</span>';
@@ -603,6 +698,11 @@ function waterfall(ev, u){
     else if (e.event==='attempt_finished'){ name = 'attempt '+e.attempt+' -> '+e.outcome; col = e.outcome==='pass'?C.succeeded:C.failed; wide = true; }
     else if (e.event==='unit_started'){ name = 'unit scheduled'; col = '#58a6ff'; wide = true; }
     else if (e.event==='unit_finished'){ name = 'unit '+e.status; col = C[e.status]||'#5b6577'; wide = true; }
+    else if (e.event==='steering_sent'){ name = 'steer sent ['+e.id+'] '+(e.msg||''); col = '#ff9bce'; wide = true; }
+    else if (e.event==='steering_delivered'){ name = 'steer ['+e.id+'] injected into prompt'; col = '#ff9bce'; }
+    else if (e.event==='steering_acked'){ name = 'steer ['+e.id+'] acknowledged by agent'; col = C.succeeded; }
+    else if (e.event==='steering_hold'){ name = 'operator hold (pauses at next boundary)'; col = '#ff9bce'; wide = true; }
+    else if (e.event==='steering_released'){ name = 'operator released / resuming'; col = '#ff9bce'; wide = true; }
     else return;
     rows += `<div class="wfrow"><div class="lbl"><span class="sq" style="background:${col}"></span>${esc(name)}</div>
       <div class="track"><i style="left:${pct(e.ts)}%;width:${Math.max(0.4, durS/span*100)}%;background:${col};opacity:${wide?0.55:0.95}"></i></div>
@@ -664,6 +764,10 @@ class Handler(BaseHTTPRequestHandler):
             run = (q.get("run") or [""])[0]
             uid = (q.get("unit") or [""])[0]
             self._json({"events": self.data.unit_events(run, uid)})
+        elif parsed.path == "/api/steering":
+            run = (q.get("run") or [""])[0]
+            uid = (q.get("unit") or [""])[0]
+            self._json(self.data.steering_state(run, uid))
         else:
             body = PAGE.encode("utf-8")
             self.send_response(200)
@@ -671,6 +775,22 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+    def do_POST(self):  # noqa: N802
+        parsed = urlparse(self.path)
+        if parsed.path != "/api/steer":
+            self.send_response(404)
+            self.end_headers()
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            payload = json.loads(self.rfile.read(length) or b"{}")
+        except Exception:
+            self._json({"ok": False, "error": "bad request body"})
+            return
+        self._json(self.data.steer(
+            str(payload.get("run", "")), str(payload.get("unit", "")),
+            str(payload.get("action", "send")), str(payload.get("msg", ""))))
 
 
 def serve(warden_dir: Path, project_root: Path, port: int) -> None:

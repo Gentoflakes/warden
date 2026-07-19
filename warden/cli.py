@@ -199,6 +199,68 @@ def cmd_verify(args) -> int:
     return report.exit_code
 
 
+def cmd_steer(args) -> int:
+    cfg = Config.load()
+    path = _resolve_manifest_path(cfg, args.manifest)
+    m = Manifest.load(path)
+    from .events import EventLog
+    from .steering import SteeringChannel
+    ch = SteeringChannel(cfg.warden_dir, m.name)
+    ev = EventLog(cfg.logs_dir, m.name)
+
+    known = {u.id for u in m.units}
+    if args.all:
+        targets = [u.id for u in m.units if u.mode == "edit"]
+        # `steer --all "msg"` binds the message to the unit positional.
+        if args.unit and not args.message:
+            args.message, args.unit = args.unit, ""
+    else:
+        if not args.unit:
+            print("error: give a unit id or --all", file=sys.stderr)
+            return 1
+        if args.unit not in known:
+            print(f"error: unknown unit '{args.unit}' (units: {', '.join(sorted(known))})",
+                  file=sys.stderr)
+            return 1
+        targets = [args.unit]
+
+    if args.list:
+        for uid in targets:
+            msgs = ch.messages(uid)
+            held = " [HELD]" if ch.is_held(uid) else ""
+            print(f"{uid}{held}: {len(msgs)} message(s)")
+            for msg in msgs:
+                note = f"  ack: {msg.get('ack', '')}" if msg.get("ack") else ""
+                print(f"  [{msg['id']}] ({msg['status']}) {msg['msg']}{note}")
+        return 0
+    if args.release:
+        for uid in targets:
+            ch.release(uid)
+            ev.emit(event="steering_released", unit=uid, by="cli")
+            print(f"{uid}: released; it resumes at its current boundary")
+        return 0
+
+    acted = False
+    if args.message:
+        for uid in targets:
+            mid = ch.send(uid, args.message, by="cli")
+            ev.emit(event="steering_sent", unit=uid, id=mid, msg=args.message[:200], by="cli")
+            print(f"{uid}: sent [{mid}]. Delivery: inbox check / next tool call (hooked "
+                  "runners) / next attempt boundary (guaranteed).")
+        acted = True
+    if args.hold:
+        for uid in targets:
+            ch.hold(uid, args.message or "held by operator")
+            ev.emit(event="steering_hold", unit=uid, by="cli")
+            print(f"{uid}: will pause at its next safe boundary (release with --release)")
+        acted = True
+    if not acted:
+        print("error: nothing to do (give a message, --hold, --release, or --list)",
+              file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_status(args) -> int:
     cfg = Config.load()
     path = _resolve_manifest_path(cfg, args.manifest)
@@ -300,6 +362,16 @@ def main(argv=None) -> int:
     p.add_argument("--runner", default="")
     p.add_argument("--json", action="store_true", help="machine-readable report on stdout")
     p.set_defaults(fn=cmd_verify)
+
+    p = sub.add_parser("steer", help="send instructions to a RUNNING unit without stopping it (or hold/release it)")
+    p.add_argument("unit", nargs="?", default="", help="target unit id")
+    p.add_argument("message", nargs="?", default="", help="the instruction (quote it)")
+    p.add_argument("--manifest", required=True)
+    p.add_argument("--all", action="store_true", help="target every edit unit in the wave")
+    p.add_argument("--hold", action="store_true", help="pause the unit at its next safe boundary")
+    p.add_argument("--release", action="store_true", help="resume a held unit")
+    p.add_argument("--list", action="store_true", help="show the unit's steering ledger")
+    p.set_defaults(fn=cmd_steer)
 
     p = sub.add_parser("status", help="print unit states for a wave")
     p.add_argument("--manifest", required=True)

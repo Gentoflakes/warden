@@ -124,9 +124,48 @@ names, compact args, verdicts, outcomes), never prompt or response bodies.
 | `tool_call` | the agent uses a tool (name + compact arg, e.g. a path) |
 | `verify_finished` | deterministic gate result |
 | `audit_verdict` | pass / fail / infra_error |
+| `steering_sent` / `steering_delivered` / `steering_acked` | operator message lifecycle |
+| `steering_hold` / `steering_released` | operator pause / resume |
 
 The dashboard is just a renderer over this stream plus the state files; you
 can point anything else at the same files.
+
+## Mid-run steering: the control channel
+
+Each edit unit gets an append-only steering ledger under
+`.warden/steering/<wave>/`, from which two agent-facing files are derived:
+an inbox (`<unit>.inbox.md`, exactly the not-yet-acknowledged messages) and
+an ack file the agent appends to. Three delivery tiers, weakest guarantee
+first:
+
+1. **Inbox contract**: the worker prompt names the inbox path and contracts
+   the agent to check it after each major step and before every commit, and
+   to acknowledge applied instructions as `[<id>] applied: <summary>`.
+2. **Hook injection**: the engine exports `WARDEN_STEERING_INBOX` /
+   `WARDEN_STEERING_ACK` into every worker process. On runners with hook
+   systems, a shipped hook (Claude Code PreToolUse, `integrations/claude/`)
+   injects each pending message once, as `additionalContext` on the next
+   tool call. The hook is inert outside a wave and never exits non-zero, so
+   steering can never break a worker.
+3. **Boundary injection (the guarantee)**: at every attempt boundary the
+   engine appends all undelivered messages to the next prompt as a mandatory
+   operator block and marks them delivered. Maximum delivery latency is one
+   attempt, independent of agent cooperation.
+
+Acks are reconciled after every attempt: the engine parses the ack file,
+folds new acknowledgments into the ledger, and emits `steering_acked`. The
+drawer shows each message's status (sent / delivered / acked), so "did the
+agent actually see my correction" has an observable answer.
+
+**Hold/release** is the non-destructive pause: `warden steer <unit> --hold`
+creates a hold marker; the scheduler will not start a held pending unit, and
+a running unit pauses at its next attempt boundary (process finished, gates
+recorded, nothing killed). `--release` resumes exactly there. Attempts,
+worktree, and branch all survive.
+
+Steering does not bypass the trust model: messages are recorded in the
+ledger and event stream, injected instructions become part of the unit's
+goal for audit purposes, and the audit gate still judges the final diff.
 
 ## `warden verify`: the gate without the wave
 

@@ -39,6 +39,7 @@ from .runners import Runner
 from .runners.base import AgentEvent
 from .state import (BLOCKED, FAILED, PENDING, RUNNING, SUCCEEDED, TERMINAL,
                     State)
+from .steering import SteeringChannel
 
 AUDIT_INFRA_PREFIX = "AUDIT_INFRA: "
 STARTUP_RETRIES = 3
@@ -55,6 +56,7 @@ class Engine:
         self.audit_runner = audit_runner or runner
         self.quiet = quiet
         self.events = EventLog(config.logs_dir, manifest.name)
+        self.steer = SteeringChannel(config.warden_dir, manifest.name)
         self._resolve_models()
 
     # ---- model resolution (fail-closed, before any agent starts) ---------- #
@@ -157,11 +159,16 @@ class Engine:
         model = u.model or self.m.default_model
         branch = branch_name(self.m.name, u.id) if u.mode == "edit" else ""
         self.state.set(u.id, branch=branch)
+        steerable = u.mode == "edit"
+        if steerable:
+            self.steer.ensure_inbox(u.id)
         base_prompt = build_worker_prompt(
             goal=u.goal, unit_id=u.id, touches=u.touches, mode=u.mode,
             rules_files=self.cfg.get("rules_files") or [],
             branch=branch, publish=self.m.publish,
             pr_base=self.m.pr_base or self.m.base_branch,
+            steering_inbox=str(self.steer.inbox_path(u.id)) if steerable else "",
+            steering_ack=str(self.steer.ack_path(u.id)) if steerable else "",
         )
         self.events.emit(event="agent_started", unit=u.id, role="worker",
                          model=model, branch=branch, mode=u.mode, runner=self.runner.name)
@@ -171,13 +178,28 @@ class Engine:
         last_text = ""
 
         for attempt in range(u.max_attempts):
+            self._steering_hold_gate(u)
             attempts += 1
             self.state.set(u.id, attempts=attempts)
             self.events.emit(event="attempt_started", unit=u.id, role="worker", attempt=attempts)
             # CLI sessions are stateless across launches, so a retry carries
             # the ORIGINAL goal plus the gate feedback in one prompt.
             prompt = base_prompt if not feedback else base_prompt + "\n" + FIX_FEEDBACK.format(detail=feedback)
+            # Boundary injection: steering that arrived since the last attempt
+            # goes straight into this prompt. This is the delivery guarantee;
+            # the inbox contract and runner hooks only make it FASTER.
+            if steerable:
+                undelivered = self.steer.undelivered(u.id)
+                if undelivered:
+                    prompt += self.steer.prompt_block(u.id, undelivered)
+                    self.steer.mark_delivered(u.id, [m["id"] for m in undelivered])
+                    for m in undelivered:
+                        self.events.emit(event="steering_delivered", unit=u.id,
+                                         id=m["id"], attempt=attempts, msg=m["msg"][:200])
             result = self._run_agent_with_startup_retries(u, prompt, cwd, model, log_path, attempts)
+            if steerable:
+                for mid in self.steer.reconcile_acks(u.id):
+                    self.events.emit(event="steering_acked", unit=u.id, id=mid, attempt=attempts)
             last_text = (result.text or "")[:4000]
             if not result.ok:
                 self.events.emit(event="attempt_finished", unit=u.id, role="worker",
@@ -206,6 +228,18 @@ class Engine:
             feedback = detail
         return {"status": FAILED, "summary": last_text, "error": "exhausted attempts"}
 
+    def _steering_hold_gate(self, u: Unit) -> None:
+        """Pause (not kill) at a safe boundary while the operator holds this
+        unit. The worktree, branch, and accumulated attempts all survive."""
+        if not self.steer.is_held(u.id):
+            return
+        self.events.emit(event="steering_hold", unit=u.id)
+        self._say(f"[HELD     ] {u.id} :: paused by operator (warden steer {u.id} --release)")
+        while self.steer.is_held(u.id):
+            time.sleep(1.0)
+        self.events.emit(event="steering_released", unit=u.id)
+        self._say(f"[RESUMED  ] {u.id}")
+
     def _run_agent_with_startup_retries(self, u: Unit, prompt: str, cwd: Path,
                                         model: str, log_path: Path, attempts: int):
         with log_path.open("a", encoding="utf-8", errors="replace") as lf:
@@ -224,9 +258,16 @@ class Engine:
                 self.events.emit(event="tool_call", unit=u.id, role="worker",
                                  attempt=attempts, tool=ev.tool, arg=ev.arg)
 
+        extra_env = None
+        if u.mode == "edit":
+            # Runner-native hooks (e.g. the shipped Claude Code PreToolUse
+            # hook) read these to inject pending steering mid-attempt.
+            extra_env = {"WARDEN_STEERING_INBOX": str(self.steer.inbox_path(u.id)),
+                         "WARDEN_STEERING_ACK": str(self.steer.ack_path(u.id))}
         for startup_attempt in range(STARTUP_RETRIES):
             result = self.runner.run(prompt=prompt, cwd=cwd, model=model,
-                                     on_event=on_event, readonly=(u.mode == "explore"))
+                                     on_event=on_event, readonly=(u.mode == "explore"),
+                                     extra_env=extra_env)
             if result.ok or not result.retryable or startup_attempt + 1 >= STARTUP_RETRIES:
                 return result
             wait = 30 * (startup_attempt + 1)
@@ -283,6 +324,7 @@ class Engine:
         pool = ThreadPoolExecutor(max_workers=self.m.max_parallel)
         futures: Dict[str, Future] = {}
         running: Dict[str, Unit] = {}
+        held_said: set = set()
         try:
             while True:
                 for uid in list(futures):
@@ -320,6 +362,12 @@ class Engine:
                         continue
                     if self._touches_conflict(u, running):
                         continue
+                    if self.steer.is_held(u.id):
+                        if u.id not in held_said:
+                            held_said.add(u.id)
+                            self._say(f"[HELD     ] {u.id} :: not started; held by operator")
+                        continue
+                    held_said.discard(u.id)
                     self.state.set(u.id, status=RUNNING, started_at=time.time())
                     running[u.id] = u
                     self.events.emit(event="unit_started", unit=u.id, mode=u.mode,

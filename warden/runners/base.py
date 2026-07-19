@@ -1,13 +1,14 @@
 """The Runner contract every adapter implements."""
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Optional
 
 
 @dataclass
@@ -96,15 +97,19 @@ class Runner:
         return [resolved, *cmd[1:]]
 
     def run(self, prompt: str, cwd: Path, model: str, on_event: OnEvent,
-            readonly: bool = False, timeout_s: int = 3600) -> AgentResult:
+            readonly: bool = False, timeout_s: int = 3600,
+            extra_env: Optional[Dict[str, str]] = None) -> AgentResult:
         argv_prompt = "" if self.prompt_via_stdin else prompt
         cmd = self._resolve_argv(self._command(argv_prompt, model, readonly))
         if not self.prompt_via_stdin:
             cmd = [c for c in cmd if c != ""]
+        # extra_env carries per-unit channel paths (e.g. the steering inbox)
+        # into the agent process, where runner-native hooks can read them.
+        env = {**os.environ, **extra_env} if extra_env else None
         self._gate_spawn()
         try:
             proc = subprocess.Popen(
-                cmd, cwd=str(cwd),
+                cmd, cwd=str(cwd), env=env,
                 stdin=subprocess.PIPE if self.prompt_via_stdin else subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, encoding="utf-8", errors="replace",

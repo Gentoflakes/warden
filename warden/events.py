@@ -2,7 +2,7 @@
 
 This is the observability backbone the dashboard renders. Field names follow
 the OpenTelemetry GenAI vocabulary (agent/tool/attempt) so a later OTLP
-export is a mapping, not a rewrite. Records decisions and structures only —
+export is a mapping, not a rewrite. Records decisions and structures only -
 never prompt or response contents.
 """
 from __future__ import annotations
