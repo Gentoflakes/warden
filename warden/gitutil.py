@@ -60,6 +60,22 @@ def ensure_worktree(repo: Path, worktree_root: Path, run: str, unit_id: str,
     return wt, fork
 
 
+def merge_branch(wt: Path, branch: str) -> tuple[bool, str]:
+    """Merge `branch` into the worktree's checked-out branch (used to bring a
+    dependency's output into a dependent unit before its worker starts).
+    Idempotent: already-merged branches are a no-op. On conflict the merge is
+    aborted and (False, reason) returned."""
+    if run_git(["rev-parse", "--verify", branch], wt).returncode != 0:
+        return True, f"{branch} does not exist (explore dep or no commits); skipped"
+    res = run_git(["-c", "user.name=warden", "-c", "user.email=warden@local",
+                   "merge", "--no-edit", branch,
+                   "-m", f"warden: merge dependency {branch}"], wt)
+    if res.returncode != 0:
+        run_git(["merge", "--abort"], wt)
+        return False, (res.stdout + res.stderr).strip()[:800]
+    return True, ""
+
+
 def remove_worktrees(repo: Path, worktree_root: Path, run: str, unit_ids: List[str]) -> List[str]:
     removed = []
     for uid in unit_ids:

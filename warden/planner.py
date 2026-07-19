@@ -91,7 +91,9 @@ Manifest JSON schema:
 """ + MANIFEST_SCHEMA_DOC + """
 
 OUTPUT FORMAT: your FINAL message must contain exactly one fenced code block
-labeled json containing ONLY the manifest. No other fenced json blocks.
+labeled json containing ONLY the manifest. No other fenced json blocks. Do
+NOT use plan/todo tools and do NOT write any file: the fenced JSON block in
+your final message is the only deliverable that counts.
 """
 
 _JSON_BLOCK = re.compile(r"```json\s*\n(.*?)\n```", re.DOTALL)
@@ -146,6 +148,20 @@ def extract_manifest_json(text: str) -> dict:
     return candidates[-1]
 
 
+def _normalize_text(obj):
+    """Plain-ASCII punctuation in generated manifests: em/en dashes and arrow
+    glyphs die on cp1252 consoles and in some CLI arg paths."""
+    if isinstance(obj, str):
+        return (obj.replace("\u2014", "-").replace("\u2013", "-")
+                .replace("\u2192", "->").replace("\u2018", "'")
+                .replace("\u2019", "'").replace("\u201c", '"').replace("\u201d", '"'))
+    if isinstance(obj, list):
+        return [_normalize_text(x) for x in obj]
+    if isinstance(obj, dict):
+        return {k: _normalize_text(v) for k, v in obj.items()}
+    return obj
+
+
 def compile_plan(cfg: Config, runner: Runner, model: str,
                  spec: Optional[Path], tickets: Optional[Path],
                  extra_prompt: str = "", name: str = "") -> Path:
@@ -164,15 +180,20 @@ def compile_plan(cfg: Config, runner: Runner, model: str,
                 lf.write(f"\n[tool: {ev.tool}{' ' + ev.arg if ev.arg else ''}]\n")
 
     print(f"Planning with {runner.name}"
-          + (f" ({model})" if model else "") + " in read-only mode...", flush=True)
+          + (f" ({model})" if model else "") + " (read-only compiler)...", flush=True)
+    # readonly=False on purpose: strict plan modes on several runners hijack
+    # the final message into a plan artifact or block the shell, breaking the
+    # JSON-output contract. Read-only behavior is enforced by the prompt,
+    # exactly as for the auditor.
     result = runner.run(prompt=prompt, cwd=cfg.project_root, model=model,
-                        on_event=on_event, readonly=True)
+                        on_event=on_event, readonly=False)
     if not result.ok:
         raise WardenError(f"Compiler agent failed: {result.error[:800]}")
 
     raw = extract_manifest_json(result.text)
     if name:
         raw["name"] = name
+    raw = _normalize_text(raw)
     manifest = Manifest.from_dict(raw)
 
     out_path = cfg.warden_dir / f"{manifest.name}.manifest.json"

@@ -27,9 +27,10 @@ from pathlib import Path
 from subprocess import run as sh_run
 from typing import Any, Dict, Optional
 
+from . import WardenError
 from .config import Config
 from .events import EventLog
-from .gitutil import branch_name, ensure_worktree
+from .gitutil import branch_name, ensure_worktree, merge_branch, run_git
 from .manifest import Manifest, Unit
 from .models import resolve_or_fail
 from .prompts import (FIX_FEEDBACK, build_audit_prompt, build_worker_prompt,
@@ -99,6 +100,28 @@ class Engine:
             self.cfg.project_root, self.cfg.worktree_root, self.m.name, u.id,
             u.base or self.m.base_branch,
         )
+        # A dependent unit must build ON its dependencies' output, so their
+        # branches are merged in before the worker starts (found live: a CLI
+        # unit forked from main could not import the library its sibling had
+        # just built, and the worker improvised a merge itself).
+        merged_deps = False
+        if u.depends_on and not u.base:
+            for dep in u.depends_on:
+                if self.m.unit(dep).mode != "edit":
+                    continue
+                ok, msg = merge_branch(wt, branch_name(self.m.name, dep))
+                if not ok:
+                    raise WardenError(
+                        f"cannot merge dependency branch of '{dep}' into '{u.id}': {msg}")
+                merged_deps = True
+        # The audit fork point is frozen at first setup, AFTER dependency
+        # merges, so the auditor sees exactly this unit's own diff. Never
+        # moved on resume: a moved baseline blinds or over-blames the audit.
+        existing = self.state.unit(u.id).get("base_commit")
+        if existing:
+            fork = existing
+        elif merged_deps:
+            fork = run_git(["rev-parse", "HEAD"], wt).stdout.strip()
         self.state.set(u.id, base_commit=fork, worktree=str(wt))
         return wt
 

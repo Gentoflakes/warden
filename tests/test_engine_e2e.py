@@ -144,6 +144,32 @@ def test_resume_skips_green_units(repo, tmp_path):
     assert first == second
 
 
+def test_dependent_unit_receives_dependency_output(repo, tmp_path):
+    """A dependent unit's worktree must contain its dependency's committed
+    output (live-found: a CLI unit forked from main could not import the
+    library its sibling had just built)."""
+    units = [
+        {"id": "lib", "touches": ["out/lib.txt"], "verify": [],
+         "goal": "Build the lib. MOCK:write=out/lib.txt=lib code"},
+        {"id": "app", "depends_on": ["lib"], "touches": ["out/app.txt"],
+         # The gate proves the dependency's file is PRESENT in app's worktree.
+         "verify": [_check_cmd("out/lib.txt", "lib code"),
+                    _check_cmd("out/app.txt", "app done")],
+         "goal": "Build the app on top of the lib. MOCK:write=out/app.txt=app done"},
+    ]
+    engine, cfg, mpath = make_engine(repo, tmp_path, units)
+    assert engine.run() == 0
+    st = json.loads(state_path_for(mpath).read_text())["units"]
+    assert st["app"]["status"] == "succeeded"
+    # The audit fork point of app is AFTER the dependency merge: the lib
+    # commit must be reachable from it.
+    app_wt = st["app"]["worktree"]
+    log_at_base = subprocess.run(
+        ["git", "log", "--format=%s", st["app"]["base_commit"]],
+        cwd=app_wt, capture_output=True, text=True).stdout
+    assert "mock(lib)" in log_at_base
+
+
 def test_touches_conflict_serializes(repo, tmp_path):
     units = [
         {"id": "u1", "touches": ["out/shared.txt"], "verify": [],
