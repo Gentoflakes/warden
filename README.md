@@ -114,6 +114,8 @@ know whether the agent actually saw your correction. Instructions override
 the original goal where they conflict, and the audit gate still judges the
 final diff, so steering never becomes a backdoor around the contract.
 
+![Steering a running unit: message acknowledged mid-run, visible on the event waterfall](docs/assets/dashboard-steering.png)
+
 ## The pipeline
 
 ```mermaid
