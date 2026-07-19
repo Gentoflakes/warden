@@ -1,0 +1,62 @@
+{
+  "name": "auth-hardening",
+  "base_branch": "main",
+  "default_model": "opus thinking high",
+  "audit_model": "composer 2.5",
+  "max_parallel": 3,
+  "serialize_touches": true,
+  "publish": "pr",
+  "pr_base": "main",
+  "units": [
+    {
+      "id": "map_auth_surface",
+      "mode": "explore",
+      "goal": "Produce a file:line inventory of the authentication surface: every route that mutates auth state (login, logout, password reset, elevation), where sessions are created/rotated/destroyed, and every place credentials or tokens are validated. For each, note the exact function and whether it has rate limiting, CSRF protection, and audit logging. Output a markdown table. Do not edit anything."
+    },
+    {
+      "id": "rate_limit_login",
+      "mode": "edit",
+      "depends_on": [],
+      "touches": [
+        "src/auth/login.py",
+        "tests/test_login_rate_limit.py"
+      ],
+      "verify": [
+        "pytest tests/test_login_rate_limit.py -q"
+      ],
+      "max_attempts": 2,
+      "goal": "Defect: POST /login (src/auth/login.py:41-88, handler `login_post`) accepts unlimited attempts; there is no limiter anywhere in the call path (verified: `grep -rn RateLimiter src/auth/` is empty). Add a sliding-window limit of 5 attempts per minute per client IP using the EXISTING RateLimiter class in src/lib/ratelimit.py (do not write a new limiter). On limit, return HTTP 429 with a Retry-After header; do not reveal whether the account exists. Add tests/test_login_rate_limit.py covering: 5 attempts pass, the 6th within a minute gets 429 with Retry-After, a different IP is unaffected, and the window slides. End state: the verify command passes. NO-TOUCH: src/auth/session.py is owned by sibling unit session_rotation; if your root cause seems to live there, STOP and report instead of editing it."
+    },
+    {
+      "id": "session_rotation",
+      "mode": "edit",
+      "depends_on": [],
+      "touches": [
+        "src/auth/session.py",
+        "tests/test_session.py"
+      ],
+      "verify": [
+        "pytest tests/test_session.py -q"
+      ],
+      "max_attempts": 2,
+      "goal": "Defect: session ids survive privilege elevation (src/auth/session.py:120, `elevate()` mutates `session.role` without rotating `session.id`), enabling fixation. Rotate the session id on EVERY auth level change (login, elevation, de-elevation): generate a new id, migrate server-side state, invalidate the old id atomically. Extend tests/test_session.py with test_rotation_on_elevation and test_old_id_invalid_after_rotation. End state: the verify command passes. NO-TOUCH: src/auth/login.py belongs to rate_limit_login."
+    },
+    {
+      "id": "auth_integration_gate",
+      "mode": "edit",
+      "depends_on": [
+        "rate_limit_login",
+        "session_rotation"
+      ],
+      "touches": [
+        "tests/test_auth_integration.py"
+      ],
+      "verify": [
+        "pytest tests/test_auth_integration.py -q",
+        "pytest tests -q"
+      ],
+      "max_attempts": 2,
+      "goal": "Both sibling units have landed on this branch (their branches are merged into your worktree before you start). Write tests/test_auth_integration.py exercising the combined behavior: a client that hits the login rate limit, then succeeds after the window, gets a session whose id rotates on elevation and whose old id is dead. This unit owns the wave-wide gate: the FULL suite must be green here (that is why `pytest tests -q` is on THIS unit and not on the parallel siblings)."
+    }
+  ]
+}
