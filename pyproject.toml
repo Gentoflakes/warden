@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-warden"
-version = "0.2.0"
+version = "0.3.0"
 description = "Audit-gated multi-agent orchestration for coding agents. Runner-agnostic, local-first, fail-closed, zero dependencies."
 readme = "README.md"
 license = { text = "MIT" }

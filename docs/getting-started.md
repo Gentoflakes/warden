@@ -108,11 +108,32 @@ warden reset --manifest rate-limits --unit the_failed_unit
 warden run --manifest rate-limits     # resumes; green units are skipped
 ```
 
-## 5. Integrate
+## 5. Review and integrate
 
-Warden hands you audited branches (`warden/<wave>/<unit>`) and never merges.
-Merge in dependency order and re-run your suite after every merge. With
-`"publish": "pr"` in the manifest, each unit opens its own PR instead.
+Start the morning with the digest, not the diffs:
+
+```bash
+warden digest --manifest rate-limits
+```
+
+Every branch gets an evidence-cited risk score and a band (merge-ready /
+focused review / deep review), pairwise conflicts are predicted before any
+merge, and a dependency-aware merge order is proposed. Spend your review
+time on the deep-review branches; the digest tells you exactly what to look
+at on each.
+
+Then build the train:
+
+```bash
+warden integrate --manifest rate-limits --check "pytest -q"
+```
+
+This assembles `warden/rate-limits/integration` off base, merging branches
+in digest order and re-running every merged unit's gates after each step,
+so semantic conflicts (branches green alone, broken together) stop the
+train instead of reaching main. You review and merge ONE branch. Warden
+never pushes to base itself. With `"publish": "pr"` in the manifest, each
+unit also opens its own PR.
 
 ## 6. Clean up
 

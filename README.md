@@ -5,15 +5,16 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 [![Zero runtime deps](https://img.shields.io/badge/runtime%20deps-0-brightgreen.svg)](pyproject.toml)
 
-**Audit-gated orchestration for parallel coding agents.**
+**Multi-agent orchestration built around the scarcest resource left in
+software: human review attention.**
 
-> Every tool helps you run ten agents. Warden tells you which of the ten
-> branches you can actually merge.
+> The 2025 DORA data is blunt: AI nearly doubled PRs per developer, median
+> review time rose 441 percent, and 31 percent more changes now merge with
+> zero human review. Running ten agents is the easy part. Warden owns what
+> lands on YOU afterwards.
 
-Spawning five coding agents is easy now; every tool does it. Knowing which of
-the five branches you can actually merge is the part nobody solved. Warden
-runs each unit of work as an isolated agent in its own git worktree, then
-makes every result pass two independent gates before it counts:
+Warden runs each unit of work as an isolated agent in its own git worktree,
+then makes every result pass two independent gates before it counts:
 
 1. **Deterministic verify commands** you declare per unit (tests, checks,
    builds) run in the unit's worktree.
@@ -22,11 +23,21 @@ makes every result pass two independent gates before it counts:
    symptom patches, broken interfaces. Its verdict is structural
    (`AUDIT: PASS` / `AUDIT: FAIL`) and fail-closed: no verdict means fail.
 
-A wave only reports green when every unit survived both gates. Warden never
-auto-merges; it hands you audited branches and keeps integration a human
-decision.
+Then it does the part every other tool leaves on your desk:
 
-The same gate also works on branches Warden did not produce: point
+3. **`warden digest`** ranks the surviving branches by evidence (audit
+   rejections, gate failures, retries, mid-run steering, scope drift,
+   structural size), cites the evidence next to every point of risk, predicts
+   pairwise merge conflicts without a checkout, and proposes a
+   dependency-aware merge order.
+4. **`warden integrate`** builds the merge train: an integration branch off
+   base, merging in digest order, re-running every merged unit's gates after
+   EACH step, so even semantic conflicts (two branches green alone, broken
+   together) are caught before a human ever looks.
+
+Warden never touches your base branch. You spend your review budget on an
+evidence-ranked queue and merge ONE verified branch instead of reading ten
+mystery diffs. The gates also work on branches Warden did not produce: point
 `warden verify` at any agent branch from any tool and get an evidence-backed
 verdict with CI exit codes.
 
@@ -116,6 +127,71 @@ final diff, so steering never becomes a backdoor around the contract.
 
 ![Steering a running unit: message acknowledged mid-run, visible on the event waterfall](docs/assets/dashboard-steering.png)
 
+## The morning after: `warden digest` and `warden integrate`
+
+Overnight agent fleets are mainstream now; every vendor optimizes the night.
+Nobody owns the morning after: N branches of unknown trustworthiness, in
+unknown merge order, with unknown interactions. That is where the 441 percent
+review blowup actually happens, and it is what these two commands compress.
+
+```bash
+warden digest --manifest auth-hardening
+```
+
+```text
+# Warden digest: auth-hardening
+
+Base `main`. 3 mergeable branch(es): 2 merge-ready, 0 focused review, 1 deep review.
+
+## Recommended merge order
+1. `warden/auth-hardening/rate_limit_login`  (risk 0,  merge-ready)
+2. `warden/auth-hardening/session_rotation`  (risk 10, merge-ready)
+3. `warden/auth-hardening/csrf_hardening`    (risk 60, deep review)
+
+### csrf_hardening :: risk 60 (deep review)
+Evidence:
+- +30: independent audit rejected 1 attempt(s) before passing
+- +15: needed 2 attempts
+- +15: deterministic gates failed 1 time(s) before passing
+Reviewer focus:
+- read the final attempt's diff against the audit findings; confirm the
+  rejection was fixed at the root, not routed around
+
+## Conflict matrix
+- `session_rotation` x `csrf_hardening`: CONFLICT in src/auth/session.py
+```
+
+Three design decisions matter here:
+
+- **Every point of risk cites its evidence.** Generic PR scorers guess from
+  diff stats; Warden holds ground truth nobody else has: the declared
+  contract (goal + scope), the deterministic gate history, the independent
+  audit verdicts, the retry count, and the operator steering ledger. A score
+  you cannot interrogate is just vibes with digits.
+- **Conflicts are predicted before anyone merges** (`git merge-tree`, no
+  checkout), and the merge order respects the dependency DAG, lowest risk
+  first, so a stopped train strands as little as possible.
+- **Risk maps to a review budget.** Research on 33k agent PRs shows
+  structural triage at a 20 percent review budget intercepts 69 percent of
+  total review effort. The bands (merge-ready / focused review / deep
+  review) are exactly that allocation, made concrete.
+
+Then the train:
+
+```bash
+warden integrate --manifest auth-hardening --check "pytest -q"
+```
+
+Warden builds `warden/<wave>/integration` off base, merges branches in
+digest order, and after EVERY merge re-runs the verify commands of every
+unit merged so far. A textual conflict stops the train with the files named.
+A semantic conflict (branches that are individually green but fail together,
+the failure mode git cannot see; a 142k-PR study measured a 27.7 percent
+conflict rate between parallel agent branches) is caught by the cumulative
+re-verification and rolled back, so the integration branch is green at every
+commit. Your merge decision collapses to one audited, ordered, re-verified
+branch. Warden still never pushes to base; that stays a human decision.
+
 ## The pipeline
 
 ```mermaid
@@ -132,7 +208,10 @@ flowchart LR
         I --> J["audit agent"]
         J -->|FAIL: evidence fed back| H
     end
-    J -->|PASS| K["audited branch<br/>you integrate"]
+    J -->|PASS| K["audited branch"]
+    K --> L["warden digest<br/>evidence-ranked queue"]
+    L --> M["warden integrate<br/>verified merge train"]
+    M --> N["ONE green branch<br/>you merge"]
 ```
 
 Planning is human-in-the-loop and borrowed from the best available practice:
@@ -262,6 +341,8 @@ typo stops the wave at t=0 instead of failing an agent at t=20min.
 | `warden run` | launch or resume a wave (opens the dashboard) |
 | `warden verify` | audit ANY agent branch: clean-room checks + independent verdict, CI exit codes |
 | `warden steer` | send instructions to a running unit mid-run; hold/release at safe boundaries |
+| `warden digest` | the morning queue: evidence-ranked branches, conflict matrix, merge order |
+| `warden integrate` | verified merge train on `warden/<wave>/integration`; never touches base |
 | `warden status` | unit states for a wave |
 | `warden reset` | reset failed units (or all) to pending |
 | `warden clean` | remove a wave's worktrees |
@@ -299,8 +380,11 @@ Everything else in this space lives on one of two sides of a gap:
   as PR comments, late in the loop, with no contract to check against: they
   do not know what the agent was *supposed* to do, what files it was allowed
   to touch, or which checks define done. They advise; nothing is gated.
+- **Merge queues** (Graphite, Aviator, Mergify) serialize CI into main, but
+  they assume the PR already deserves to merge. They know nothing about
+  trust, contracts, or how N agent branches interact before the queue.
 
-Warden is the gate between those two sides, and it is built from parts the
+Warden is the layer between those sides, and it is built from parts the
 others do not have:
 
 | | Session managers | AI PR reviewers | Plain CI | Warden |
@@ -313,17 +397,23 @@ others do not have:
 | Rejection evidence fed back into an automatic retry | - | - | - | yes |
 | Claim-vs-reality check of commit messages against the diff | - | - | - | yes |
 | Steer a running agent mid-task (no kill, no wait) | kill or wait | n/a | n/a | yes, with delivery ledger |
+| Evidence-ranked review queue (every risk point cites its source) | - | black-box score at best | - | yes |
+| Ordered merge train, re-verified after every step (catches semantic conflicts) | - | - | serializes CI only | yes |
 | Works with any agent CLI, audits can use a different vendor | single-vendor mostly | n/a | n/a | yes |
 | Replayable decision trail (JSONL, OTel GenAI-shaped) | partial | - | logs | yes |
 
-The one-line version: **other tools help you run ten agents; Warden is the
-reason you can merge what they produce without reading every line yourself.**
-And because the gate is a standalone command (`warden verify`), you can keep
-your current spawning tool and still get the trust layer.
+The one-line version: **every other tool multiplies the branches you have to
+review; Warden is the system that spends your review budget optimally and
+hands you one verified branch instead.** And because the gate
+(`warden verify`) and the queue (`warden digest`) are standalone commands,
+you can keep your current spawning tool and still get the trust layer.
 
-See [docs/research/missing-piece-research.md](docs/research/missing-piece-research.md)
-for the market research behind this positioning (who solved what, and where
-the gap is).
+See [docs/research/wedge-research.md](docs/research/wedge-research.md) for
+the evidence behind this positioning (DORA/Faros review-bottleneck data, the
+review-effort prediction research, the agent merge-conflict studies, and the
+competitive map), and
+[docs/research/missing-piece-research.md](docs/research/missing-piece-research.md)
+for the original gap analysis.
 
 ## Roadmap
 
@@ -334,24 +424,26 @@ the gap is).
    reads, pipe-to-shell, undeclared remotes, live scope violations), a
    kill switch, and branch quarantine. Research:
    [docs/research/agentic-security-research.md](docs/research/agentic-security-research.md).
-3. **`warden digest`**: the morning review for overnight waves: rank every
-   pending agent branch by risk, predict pairwise merge conflicts, propose a
-   merge order.
+3. **Cross-wave digest + dashboard tab**: one morning queue across every
+   wave (and `warden verify` runs) in the repo, rendered in the dashboard.
 4. **Provenance trailers**: Assisted-by and audit-verdict trailers on
    verified merges (EU AI Act / SOC2 evidence chain for free).
+5. **Outcome flywheel**: digest data accumulates which model, scope size,
+   and goal shape survive audit; feed it back into `warden plan` model
+   routing.
 
 ## Project layout
 
 ```
 warden/            the engine (config, manifest, state, engine, planner,
-                   verify, steering, dashboard, events, gitutil, models,
-                   prompts, cli)
+                   verify, steering, digest, dashboard, events, gitutil,
+                   models, prompts, cli)
 warden/runners/    one adapter per agent CLI + the mock
 integrations/      runner-native hook packs (Claude Code steering hook)
 skills/            planning skills (vendored, MIT) + warden doctrine skills
 examples/          annotated real-world manifest
 docs/              getting-started, how-it-works, research, assets
-tests/             45 tests incl. end-to-end mock waves in a temp git repo
+tests/             53 tests incl. end-to-end mock waves in a temp git repo
 ```
 
 Docs: [getting started](docs/getting-started.md) |

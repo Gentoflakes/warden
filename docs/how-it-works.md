@@ -126,6 +126,7 @@ names, compact args, verdicts, outcomes), never prompt or response bodies.
 | `audit_verdict` | pass / fail / infra_error |
 | `steering_sent` / `steering_delivered` / `steering_acked` | operator message lifecycle |
 | `steering_hold` / `steering_released` | operator pause / resume |
+| `integration_started` / `integration_step` / `integration_finished` | merge train progress (merged / conflict / semantic_break per unit) |
 
 The dashboard is just a renderer over this stream plus the state files; you
 can point anything else at the same files.
@@ -188,6 +189,56 @@ This is the piece you can adopt without adopting anything else: keep
 spawning agents with whatever tool you like, and put `warden verify` between
 their branches and your merge button (locally or in CI via `--json` and the
 exit code).
+
+## `warden digest` and `warden integrate`: spending the review budget
+
+A finished wave still ends in the industry's real bottleneck: human review
+(the 2025 DORA data measured median review time up 441 percent under AI
+adoption). Digest and integrate exist to compress exactly that step.
+
+**Digest** builds one `BranchReport` per edit unit from ground truth the
+orchestrator already holds:
+
+- Event history: `audit_verdict` failures, `verify_finished` failures, and
+  `steering_sent` counts per unit.
+- State: attempts, final audit verdict, branch, and the frozen
+  `base_commit` fork point.
+- Git: `diff --numstat` for structural size (the strongest predictor of
+  review effort in the published research), the commit list, and files
+  changed OUTSIDE the unit's declared `touches` (a contract violation the
+  reviewer must read first).
+- Worktree: uncommitted changes mean work the branch does not contain.
+
+Each signal adds points WITH its reason attached; the sum maps to a band:
+below 25 is merge-ready, below 55 is focused review, otherwise deep review.
+The bands are a review-budget allocation, not a judgment: research on 33k
+agent PRs shows structural triage at a 20 percent budget intercepts about
+69 percent of total review effort.
+
+Conflict prediction runs `git merge-tree --write-tree` on every pair of
+mergeable branches (no checkout, in-memory merge; requires git >= 2.38,
+degrades to "unknown" below). The merge order is a topological sort of the
+dependency DAG with ascending risk among peers, so a stopped train strands
+as little verified work as possible.
+
+**Integrate** executes that order on a disposable worktree holding
+`warden/<wave>/integration`, branched from base:
+
+1. `git merge --no-ff` the next branch. A textual conflict aborts the merge,
+   names the conflicted files, and stops the train (the branch keeps every
+   previously verified merge).
+2. After EVERY merge, re-run the verify commands of every unit merged so
+   far. This cumulative re-verification is the semantic-conflict net: two
+   branches that are green alone and broken together (measured at 27.7
+   percent conflict rates in large agent-PR studies) cannot pass it.
+3. A semantic break is rolled back (`reset --hard HEAD~1`), so the
+   integration branch is green at every commit it contains.
+4. Optional `--check` commands run on the fully assembled train.
+
+Only audited, succeeded units may board the train; passing a failed unit id
+via `--order` is an error, not a warning. Warden still never pushes to or
+merges into the base branch: the output is ONE branch whose every commit
+carries re-verified gates, and the final merge stays a human decision.
 
 ## Publishing
 

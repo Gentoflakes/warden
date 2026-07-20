@@ -27,7 +27,9 @@ from .base import AgentEvent, AgentResult, OnEvent, Runner
 
 _UNIT_RE = re.compile(r"=== YOUR UNIT: (\S+) ===")
 _AUDIT_UNIT_RE = re.compile(r"=== UNIT UNDER AUDIT: (\S+) ===")
-_WRITE_RE = re.compile(r"MOCK:write=([^=\s]+)=([^\n]*)")
+# Content runs to end of line but stops before a following MOCK: directive,
+# so one goal line can carry several writes.
+_WRITE_RE = re.compile(r"MOCK:write=([^=\s]+)=((?:(?!MOCK:)[^\n])*)")
 
 
 def _git(args: List[str], cwd: Path) -> subprocess.CompletedProcess:
@@ -89,6 +91,16 @@ class MockRunner(Runner):
         if sabotage:
             marker.parent.mkdir(parents=True, exist_ok=True)
             marker.write_text("1", encoding="utf-8")
+            # Keep the marker out of `git status`: digest treats untracked
+            # files as risk (work not on the branch), and the mock's own
+            # bookkeeping must not look like forgotten agent work.
+            common = _git(["rev-parse", "--git-common-dir"], cwd).stdout.strip()
+            if common:
+                exc = (cwd / common).resolve() / "info" / "exclude"
+                exc.parent.mkdir(parents=True, exist_ok=True)
+                if ".mock_state/" not in (exc.read_text(encoding="utf-8") if exc.exists() else ""):
+                    with exc.open("a", encoding="utf-8") as f:
+                        f.write(".mock_state/\n")
 
         res = _git(["commit", "-m", f"mock({unit_id}): {'broken first draft' if sabotage else 'implement goal'}"], cwd)
         combined = res.stdout + res.stderr

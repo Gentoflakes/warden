@@ -165,11 +165,13 @@ def cmd_run(args) -> int:
     print()
     print(engine.status_report())
     if code == 0:
-        print("\nAll units succeeded. Branches are ready to review and integrate:")
+        print("\nAll units succeeded. Branches are ready:")
         for u in m.units:
             if u.mode == "edit":
                 print(f"  warden/{m.name}/{u.id}")
-        print("Warden never auto-merges; integration stays a human decision.")
+        print("Next:")
+        print(f"  warden digest --manifest {path.name}      # evidence-ranked review queue + merge order")
+        print(f"  warden integrate --manifest {path.name}   # verified merge train (never touches base)")
     else:
         print("\nSome units did not succeed. Inspect logs under .warden/logs/, then")
         print(f"  warden reset --manifest {path.name} --unit <id>   # and re-run")
@@ -197,6 +199,40 @@ def cmd_verify(args) -> int:
         print()
         print(report.to_markdown())
     return report.exit_code
+
+
+def cmd_digest(args) -> int:
+    cfg = Config.load()
+    path = _resolve_manifest_path(cfg, args.manifest)
+    m = Manifest.load(path)
+    state = State(state_path_for(path))
+    from .digest import build_digest
+    d = build_digest(cfg, m, state)
+    if args.json:
+        print(d.to_json())
+    else:
+        print(d.to_markdown())
+    if args.out:
+        Path(args.out).write_text(d.to_markdown() + "\n", encoding="utf-8")
+        print(f"\nwritten to {args.out}", file=sys.stderr)
+    return 0
+
+
+def cmd_integrate(args) -> int:
+    cfg = Config.load()
+    path = _resolve_manifest_path(cfg, args.manifest)
+    m = Manifest.load(path)
+    state = State(state_path_for(path))
+    from .digest import run_integration
+    order = [u.strip() for u in (args.order or "").split(",") if u.strip()] or None
+    report = run_integration(cfg, m, state, checks=args.check or [], order=order,
+                             quiet=args.json)
+    if args.json:
+        print(report.to_json())
+    else:
+        print()
+        print(report.to_markdown())
+    return 0 if report.ok else 1
 
 
 def cmd_steer(args) -> int:
@@ -362,6 +398,19 @@ def main(argv=None) -> int:
     p.add_argument("--runner", default="")
     p.add_argument("--json", action="store_true", help="machine-readable report on stdout")
     p.set_defaults(fn=cmd_verify)
+
+    p = sub.add_parser("digest", help="the morning queue: evidence-ranked branches, conflict matrix, merge order")
+    p.add_argument("--manifest", required=True)
+    p.add_argument("--json", action="store_true", help="machine-readable digest on stdout")
+    p.add_argument("--out", default="", help="also write the markdown digest to this file")
+    p.set_defaults(fn=cmd_digest)
+
+    p = sub.add_parser("integrate", help="build a verified merge train on warden/<wave>/integration (never touches base)")
+    p.add_argument("--manifest", required=True)
+    p.add_argument("--check", action="append", help="final command to run on the assembled train (repeatable)")
+    p.add_argument("--order", default="", help="comma-separated unit order override (default: digest order)")
+    p.add_argument("--json", action="store_true", help="machine-readable report on stdout")
+    p.set_defaults(fn=cmd_integrate)
 
     p = sub.add_parser("steer", help="send instructions to a RUNNING unit without stopping it (or hold/release it)")
     p.add_argument("unit", nargs="?", default="", help="target unit id")
