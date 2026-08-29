@@ -307,7 +307,28 @@ def cmd_status(args) -> int:
     engine = Engine.__new__(Engine)  # report-only: no runner/model resolution needed
     engine.m, engine.state = m, state
     engine.runner = get_runner("mock")
-    print(engine.status_report())
+    if args.json:
+        units = []
+        for u in m.units:
+            current = state.unit(u.id)
+            unit = {
+                "id": u.id,
+                "status": current.get("status", "pending"),
+                "depends_on": u.depends_on,
+                "attempts": current.get("attempts", 0),
+            }
+            for field in ("audit", "error", "started_at", "finished_at"):
+                if field in current:
+                    unit[field] = current[field]
+            units.append(unit)
+        print(json.dumps({
+            "wave": m.name,
+            "base_branch": m.base_branch,
+            "max_parallel": m.max_parallel,
+            "units": units,
+        }, sort_keys=True))
+    else:
+        print(engine.status_report())
     return 0
 
 
@@ -424,6 +445,7 @@ def main(argv=None) -> int:
 
     p = sub.add_parser("status", help="print unit states for a wave")
     p.add_argument("--manifest", required=True)
+    p.add_argument("--json", action="store_true", help="machine-readable unit states on stdout")
     p.set_defaults(fn=cmd_status)
 
     p = sub.add_parser("reset", help="reset failed units (or the whole wave) to pending")
