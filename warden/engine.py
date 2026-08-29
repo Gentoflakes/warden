@@ -321,6 +321,7 @@ class Engine:
 
     # ---- main loop --------------------------------------------------------- #
     def run(self) -> int:
+        self.state.reset_stopped_running()
         pool = ThreadPoolExecutor(max_workers=self.m.max_parallel)
         futures: Dict[str, Future] = {}
         running: Dict[str, Unit] = {}

@@ -106,8 +106,8 @@ on every transition. Re-running `warden run`:
 - re-runs `pending`/`failed`-reset units from their current branch state.
 
 If the orchestrator is killed, `running` states in the file are lies;
-the next run patches them to `failed` with an explicit reason rather than
-showing phantom running units.
+the next run makes those units pending again so they resume in their existing
+worktrees while completed units remain skipped.
 
 ## The event stream
 

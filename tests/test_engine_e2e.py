@@ -6,6 +6,7 @@ touches conflict serialization, verify-gate failure + retry, audit rejection
 """
 import json
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -142,6 +143,30 @@ def test_resume_skips_green_units(repo, tmp_path):
     assert engine2.run() == 0
     second = json.loads(state_path_for(mpath).read_text())["units"]["a"]["finished_at"]
     assert first == second
+
+
+def test_resume_restarts_unit_left_running_by_stopped_orchestrator(repo, tmp_path):
+    units = [
+        {"id": "done", "mode": "explore", "goal": "Already completed."},
+        {"id": "orphan", "mode": "explore", "goal": "Resume this unit."},
+    ]
+    engine, cfg, mpath = make_engine(repo, tmp_path, units)
+    engine.state.set("done", status="succeeded", finished_at=123.0)
+    engine.state.set("orphan", status="running", attempts=1)
+
+    resumed = threading.Thread(target=engine.run, daemon=True)
+    resumed.start()
+    resumed.join(timeout=2)
+    was_stuck = resumed.is_alive()
+    if was_stuck:
+        engine.state.set("orphan", status="pending")
+        resumed.join(timeout=10)
+
+    assert not was_stuck, "a stale running state must not hang the resumed wave"
+    state = json.loads(state_path_for(mpath).read_text())["units"]
+    assert state["done"]["finished_at"] == 123.0
+    assert state["orphan"]["status"] == "succeeded"
+    assert state["orphan"]["attempts"] == 2
 
 
 def test_dependent_unit_receives_dependency_output(repo, tmp_path):

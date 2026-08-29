@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import threading
-import time
 from pathlib import Path
 from typing import Any, Dict
 
@@ -53,17 +52,15 @@ class State:
                 self.data["units"] = {}
             self._flush()
 
-    def mark_stopped_running(self) -> int:
-        """After a killed orchestrator, running units are lies. Patch them to
-        failed so dashboards don't show phantom running units (hard-won rule:
-        killing orchestrators leaves lies behind)."""
+    def reset_stopped_running(self) -> int:
+        """Make units orphaned by a stopped orchestrator eligible to resume."""
         n = 0
         with self._lock:
             for uid, st in self.data["units"].items():
                 if st.get("status") == RUNNING:
-                    st["status"] = FAILED
-                    st["error"] = "orchestrator stopped while unit was running"
-                    st["finished_at"] = time.time()
+                    st["status"] = PENDING
+                    st.pop("error", None)
+                    st.pop("finished_at", None)
                     n += 1
             self._flush()
         return n
