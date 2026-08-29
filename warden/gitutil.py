@@ -71,7 +71,9 @@ def merge_branch(wt: Path, branch: str) -> tuple[bool, str]:
                    "merge", "--no-edit", branch,
                    "-m", f"warden: merge dependency {branch}"], wt)
     if res.returncode != 0:
-        return False, (res.stdout + res.stderr).strip()[:800]
+        reason = (res.stdout + res.stderr).strip()[:800]
+        run_git(["merge", "--abort"], wt)
+        return False, reason
     return True, ""
 
 
