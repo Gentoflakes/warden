@@ -302,6 +302,19 @@ def cmd_status(args) -> int:
     path = _resolve_manifest_path(cfg, args.manifest)
     m = Manifest.load(path)
     state = State(state_path_for(path))
+    if args.json:
+        print(json.dumps({
+            "name": m.name,
+            "units": [
+                {
+                    "id": unit.id,
+                    "status": state.status(unit.id),
+                    "attempts": state.unit(unit.id).get("attempts", 0),
+                }
+                for unit in m.units
+            ],
+        }))
+        return 0
     from .engine import Engine
     from .runners import get_runner
     engine = Engine.__new__(Engine)  # report-only: no runner/model resolution needed
@@ -424,6 +437,7 @@ def main(argv=None) -> int:
 
     p = sub.add_parser("status", help="print unit states for a wave")
     p.add_argument("--manifest", required=True)
+    p.add_argument("--json", action="store_true", help="machine-readable unit states on stdout")
     p.set_defaults(fn=cmd_status)
 
     p = sub.add_parser("reset", help="reset failed units (or the whole wave) to pending")
