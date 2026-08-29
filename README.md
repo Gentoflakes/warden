@@ -343,7 +343,7 @@ typo stops the wave at t=0 instead of failing an agent at t=20min.
 | `warden steer` | send instructions to a running unit mid-run; hold/release at safe boundaries |
 | `warden digest` | the morning queue: evidence-ranked branches, conflict matrix, merge order |
 | `warden integrate` | verified merge train on `warden/<wave>/integration`; never touches base |
-| `warden status` | unit states for a wave |
+| `warden status` | unit states for a wave; add `--json` for stable machine-readable output |
 | `warden reset` | reset failed units (or all) to pending |
 | `warden clean` | remove a wave's worktrees |
 | `warden models` | list models or resolve a fuzzy name |
